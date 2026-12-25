@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -66,7 +67,8 @@ private data class ToolEntry(
 @Composable
 fun ToolsScreen(
     onOpenCropTool: () -> Unit,
-    onOpenGreenScreenTool: () -> Unit
+    onOpenGreenScreenTool: () -> Unit,
+    onOpenCaptionTool: () -> Unit
 ) {
     val context = LocalContext.current
     val cropSupport by produceState(
@@ -96,6 +98,15 @@ fun ToolsScreen(
             testTag = "tool_card_green_screen",
             supportInfo = cropSupport,
             onClick = onOpenGreenScreenTool
+        ),
+        ToolEntry(
+            id = "caption_asr",
+            title = stringResource(R.string.tool_caption_title),
+            description = stringResource(R.string.tool_caption_desc),
+            icon = Icons.Rounded.Subtitles,
+            testTag = "tool_card_caption",
+            supportInfo = OptionSupportInfo(true, detailText = "TinyASR • SRT • #00FF00"),
+            onClick = onOpenCaptionTool
         )
     )
 

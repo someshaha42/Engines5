@@ -50,6 +50,9 @@
     <string name="tool_green_screen_title">Green Screen Convert</string>
     <string name="tool_green_screen_desc">Extract foreground objects with 5 blend modes and replace background with #00FF00</string>
     <string name="green_screen_tool_title">Green Screen Convert</string>
+    <string name="tool_caption_title">Caption 👀</string>
+    <string name="tool_caption_desc">Offline Speech to Caption (TinyASR .tzf.gz), 6 animations, SRT &amp; solid #00FF00 export</string>
+    <string name="caption_tool_title">Caption 👀</string>
     <string name="export_notification_channel_name">Media Export</string>
     <string name="export_notification_title">Exporting Media</string>
     <string name="export_notification_cancel">Cancel</string>

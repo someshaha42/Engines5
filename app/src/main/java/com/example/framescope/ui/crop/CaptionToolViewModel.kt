@@ -1,0 +1,1078 @@
+package com.example.framescope.ui.crop
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.framescope.caption.CaptionAnimationStyle
+import com.example.framescope.caption.CaptionAsrEngine
+import com.example.framescope.caption.CaptionAsrProgress
+import com.example.framescope.caption.CaptionConfig
+import com.example.framescope.caption.CaptionGreenScreenExporter
+import com.example.framescope.caption.CaptionProjectData
+import com.example.framescope.caption.CaptionProjectRepository
+import com.example.framescope.caption.CaptionSegment
+import com.example.framescope.caption.CaptionTextOutputMode
+import com.example.framescope.caption.CaptionTransform
+import com.example.framescope.caption.CaptionVisibleRows
+import com.example.framescope.caption.CaptionWord
+import com.example.framescope.caption.CaptionWordTimingBuilder
+import com.example.framescope.caption.CaptionWordView
+import com.example.framescope.caption.SrtCodec
+import com.example.framescope.caption.TinyAsrDependencyType
+import com.example.framescope.caption.TinyAsrModelManager
+import com.example.framescope.caption.TinyAsrModelSnapshot
+import com.example.framescope.crop.CanvasAspectMode
+import com.example.framescope.crop.CropAspectRatio
+import com.example.framescope.crop.CropExportJob
+import com.example.framescope.crop.CropExportJobStatus
+import com.example.framescope.crop.CropExportState
+import com.example.framescope.crop.CropMediaInspector
+import com.example.framescope.crop.CropMediaType
+import com.example.framescope.crop.CropProjectRecord
+import com.example.framescope.crop.CropProjectsRepository
+import com.example.framescope.crop.ImportedMediaInfo
+import com.example.framescope.crop.VideoBitrateMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+private data class CaptionEditSnapshot(
+    val segments: List<CaptionSegment>,
+    val config: CaptionConfig
+)
+
+data class CaptionToolUiState(
+    val isLoadingMedia: Boolean = false,
+    val media: ImportedMediaInfo? = null,
+    val showImportPanel: Boolean = true,
+    val currentProjectId: String? = null,
+    val currentProjectTitle: String? = null,
+    val currentLocalCopyPath: String? = null,
+    val copyOriginalSourceEnabled: Boolean = false,
+    val recentProjects: List<CropProjectRecord> = emptyList(),
+    val projectThumbnails: Map<String, Bitmap> = emptyMap(),
+
+    // TinyASR Model state
+    val modelSnapshot: TinyAsrModelSnapshot = TinyAsrModelSnapshot(),
+    val isImportingModel: Boolean = false,
+
+    // Speech Recognition state
+    val isRecognizing: Boolean = false,
+    val recognitionProgress: Float = 0f,
+    val recognitionStatus: String = "",
+    val lastEngineNote: String? = null,
+    val detectedLanguage: String = "en",
+
+    // Caption data & style
+    val segments: List<CaptionSegment> = emptyList(),
+    val selectedSegmentId: String? = null,
+    val config: CaptionConfig = CaptionConfig(),
+
+    // Playback & Preview
+    val isVideoPlaying: Boolean = false,
+    val videoVolume: Float = 1f,
+    val overlayOpacity: Float = 1f,
+    val isGreenScreenPreviewMode: Boolean = true,
+    val currentVideoPositionMs: Long = 0L,
+    val seekRequestMs: Long? = null,
+
+    // Undo / Redo
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+
+    // Export jobs (solid #00FF00 green screen MP4)
+    val exportJobs: List<CropExportJob> = emptyList(),
+    val lastExportedFilePath: String? = null,
+
+    val message: String? = null
+) {
+    val activeSegmentIndex: Int
+        get() {
+            if (segments.isEmpty()) return -1
+            val bySelection = selectedSegmentId?.let { id -> segments.indexOfFirst { it.id == id } } ?: -1
+            if (bySelection >= 0) return bySelection
+            val byTime = segments.indexOfFirst { currentVideoPositionMs in it.startMs..it.endMs }
+            return if (byTime >= 0) byTime else 0
+        }
+
+    val activeSegment: CaptionSegment?
+        get() = activeSegmentIndex.takeIf { it in segments.indices }?.let { segments[it] }
+
+    val outputWidth: Int
+        get() = ((media?.displayWidth ?: 1080) and 1.inv()).coerceIn(320, 1920)
+
+    val outputHeight: Int
+        get() = ((media?.displayHeight ?: 1920) and 1.inv()).coerceIn(320, 1920)
+}
+
+class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
+
+    private val projectsRepo = CropProjectsRepository(appContext, projectsFileName = "caption_projects.json")
+    private val captionRepo = CaptionProjectRepository(appContext)
+    private val modelManager = TinyAsrModelManager(appContext)
+    private val asrEngine = CaptionAsrEngine(appContext)
+
+    private val _uiState = MutableStateFlow(CaptionToolUiState())
+    val uiState: StateFlow<CaptionToolUiState> = _uiState.asStateFlow()
+
+    private val undoStack = ArrayDeque<CaptionEditSnapshot>()
+    private val redoStack = ArrayDeque<CaptionEditSnapshot>()
+    private var recognitionJob: Job? = null
+    private val exportJobCoroutines = mutableMapOf<String, Job>()
+    private var pendingGestureSnapshot: CaptionEditSnapshot? = null
+
+    init {
+        viewModelScope.launch {
+            projectsRepo.copyOriginalSourceFlow.collect { enabled ->
+                _uiState.update { it.copy(copyOriginalSourceEnabled = enabled) }
+            }
+        }
+        refreshModelSnapshot()
+        refreshRecentProjects()
+    }
+
+    fun refreshModelSnapshot() {
+        viewModelScope.launch {
+            val snap = modelManager.loadSnapshot()
+            _uiState.update { it.copy(modelSnapshot = snap) }
+        }
+    }
+
+    fun refreshRecentProjects() {
+        viewModelScope.launch {
+            val projects = projectsRepo.loadValidProjects()
+            _uiState.update { it.copy(recentProjects = projects) }
+            val thumbs = mutableMapOf<String, Bitmap>()
+            projects.forEach { proj ->
+                projectsRepo.loadThumbnail(proj)?.let { bmp -> thumbs[proj.id] = bmp }
+            }
+            _uiState.update { it.copy(projectThumbnails = thumbs) }
+        }
+    }
+
+    fun setCopyOriginalSource(enabled: Boolean) {
+        viewModelScope.launch {
+            projectsRepo.setCopyOriginalSource(enabled)
+        }
+    }
+
+    fun clearMessage() {
+        _uiState.update { it.copy(message = null) }
+    }
+
+    fun openImportPanel() {
+        saveProjectOnExit()
+        _uiState.update { it.copy(showImportPanel = true, isVideoPlaying = false) }
+    }
+
+    fun closeImportPanelIfLoaded() {
+        if (_uiState.value.media != null) {
+            _uiState.update { it.copy(showImportPanel = false) }
+        }
+    }
+
+    // ---- Model Options ----
+
+    fun importModel(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImportingModel = true) }
+            val result = modelManager.importModel(uri)
+            val snap = modelManager.loadSnapshot()
+            _uiState.update { current ->
+                result.fold(
+                    onSuccess = { info ->
+                        current.copy(
+                            modelSnapshot = snap,
+                            isImportingModel = false,
+                            message = "Imported ${info.displayName} (${info.tzfVersion}). Default language: English."
+                        )
+                    },
+                    onFailure = { err ->
+                        current.copy(
+                            modelSnapshot = snap,
+                            isImportingModel = false,
+                            message = err.message ?: "Failed to import model file."
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    fun replaceModel(modelId: String, uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImportingModel = true) }
+            val result = modelManager.replaceModel(modelId, uri)
+            val snap = modelManager.loadSnapshot()
+            _uiState.update { current ->
+                result.fold(
+                    onSuccess = { info ->
+                        current.copy(
+                            modelSnapshot = snap,
+                            isImportingModel = false,
+                            message = "Replaced model with ${info.displayName}."
+                        )
+                    },
+                    onFailure = { err ->
+                        current.copy(
+                            modelSnapshot = snap,
+                            isImportingModel = false,
+                            message = err.message ?: "Failed to replace model."
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    fun selectModel(modelId: String) {
+        viewModelScope.launch {
+            val snap = modelManager.selectModel(modelId)
+            _uiState.update {
+                it.copy(
+                    modelSnapshot = snap,
+                    message = snap.selectedModel?.let { m -> "Selected ${m.displayName}" }
+                )
+            }
+        }
+    }
+
+    fun removeModel(modelId: String) {
+        viewModelScope.launch {
+            val snap = modelManager.removeModel(modelId)
+            _uiState.update {
+                it.copy(
+                    modelSnapshot = snap,
+                    message = "Model removed from app storage."
+                )
+            }
+        }
+    }
+
+    fun importDependency(type: TinyAsrDependencyType, uri: Uri) {
+        viewModelScope.launch {
+            val res = modelManager.importDependency(type, uri)
+            val snap = modelManager.loadSnapshot()
+            _uiState.update {
+                res.fold(
+                    onSuccess = { dep ->
+                        it.copy(modelSnapshot = snap, message = "${type.displayName} imported (${dep.fileName}).")
+                    },
+                    onFailure = { err ->
+                        it.copy(modelSnapshot = snap, message = err.message ?: "Failed to import dependency.")
+                    }
+                )
+            }
+        }
+    }
+
+    fun removeDependency(type: TinyAsrDependencyType) {
+        viewModelScope.launch {
+            val snap = modelManager.removeDependency(type)
+            _uiState.update { it.copy(modelSnapshot = snap, message = "${type.displayName} removed.") }
+        }
+    }
+
+    // ---- Media Import & Projects ----
+
+    fun importVideo(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMedia = true, isVideoPlaying = false) }
+            val inspected = CropMediaInspector.inspect(appContext, uri).getOrNull()
+            if (inspected == null) {
+                _uiState.update {
+                    it.copy(isLoadingMedia = false, message = "Unable to open selected video.")
+                }
+                return@launch
+            }
+            if (inspected.mediaType != CropMediaType.VIDEO) {
+                _uiState.update {
+                    it.copy(isLoadingMedia = false, message = "Please import a video file for Speech to Caption.")
+                }
+                return@launch
+            }
+
+            val projectId = UUID.randomUUID().toString()
+            val localCopy = if (_uiState.value.copyOriginalSourceEnabled) {
+                projectsRepo.copySourceToInternalStorage(projectId, uri, inspected.extension)
+            } else null
+
+            val effectiveUri = localCopy?.let { Uri.fromFile(File(it)) } ?: uri
+            val finalMedia = inspected.copy(uri = effectiveUri)
+
+            val record = CropProjectRecord(
+                id = projectId,
+                title = finalMedia.displayName,
+                mediaTypeName = CropMediaType.VIDEO.name,
+                sourceUriString = uri.toString(),
+                localCopyPath = localCopy,
+                aspectRatioName = CropAspectRatio.FREE.name,
+                canvasAspectModeName = CanvasAspectMode.ORIGINAL.name,
+                outputWidth = finalMedia.displayWidth,
+                outputHeight = finalMedia.displayHeight,
+                durationMs = finalMedia.durationMs,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            projectsRepo.upsertProject(record)
+
+            undoStack.clear()
+            redoStack.clear()
+
+            _uiState.update {
+                it.copy(
+                    isLoadingMedia = false,
+                    media = finalMedia,
+                    showImportPanel = false,
+                    currentProjectId = projectId,
+                    currentProjectTitle = finalMedia.displayName,
+                    currentLocalCopyPath = localCopy,
+                    segments = emptyList(),
+                    selectedSegmentId = null,
+                    config = CaptionConfig(),
+                    detectedLanguage = "en",
+                    lastEngineNote = null,
+                    currentVideoPositionMs = 0L,
+                    seekRequestMs = 0L,
+                    isVideoPlaying = false,
+                    canUndo = false,
+                    canRedo = false,
+                    message = "Video loaded (Free Original Canvas). Ready for ASR or SRT Import."
+                )
+            }
+            persistCurrentCaptionData()
+            refreshRecentProjects()
+        }
+    }
+
+    fun openProject(project: CropProjectRecord) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMedia = true, isVideoPlaying = false) }
+            val localFile = project.localCopyPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+            val uri = if (localFile != null) Uri.fromFile(localFile) else Uri.parse(project.sourceUriString)
+            val inspected = CropMediaInspector.inspect(appContext, uri).getOrNull()?.copy(uri = uri)
+            if (inspected == null) {
+                _uiState.update {
+                    it.copy(isLoadingMedia = false, message = "Source video is no longer accessible.")
+                }
+                return@launch
+            }
+            val savedData = captionRepo.load(project.id)
+            undoStack.clear()
+            redoStack.clear()
+            _uiState.update {
+                it.copy(
+                    isLoadingMedia = false,
+                    media = inspected,
+                    showImportPanel = false,
+                    currentProjectId = project.id,
+                    currentProjectTitle = project.title,
+                    currentLocalCopyPath = project.localCopyPath,
+                    segments = savedData?.segments.orEmpty(),
+                    selectedSegmentId = savedData?.segments?.firstOrNull()?.id,
+                    config = savedData?.config ?: CaptionConfig(),
+                    detectedLanguage = savedData?.detectedLanguage ?: "en",
+                    currentVideoPositionMs = 0L,
+                    seekRequestMs = 0L,
+                    isVideoPlaying = false,
+                    canUndo = false,
+                    canRedo = false
+                )
+            }
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        viewModelScope.launch {
+            projectsRepo.deleteProject(projectId)
+            captionRepo.delete(projectId)
+            if (_uiState.value.currentProjectId == projectId) {
+                _uiState.update {
+                    it.copy(
+                        media = null,
+                        showImportPanel = true,
+                        currentProjectId = null,
+                        segments = emptyList()
+                    )
+                }
+            }
+            refreshRecentProjects()
+        }
+    }
+
+    fun saveProjectOnExit() {
+        persistCurrentCaptionData()
+    }
+
+    private fun persistCurrentCaptionData() {
+        val snap = _uiState.value
+        val pid = snap.currentProjectId ?: return
+        viewModelScope.launch {
+            captionRepo.save(
+                CaptionProjectData(
+                    projectId = pid,
+                    segments = snap.segments,
+                    config = snap.config,
+                    detectedLanguage = snap.detectedLanguage,
+                    selectedModelId = snap.modelSnapshot.selectedModel?.id
+                )
+            )
+        }
+    }
+
+    // ---- Offline Speech Recognition ----
+
+    fun startSpeechRecognition() {
+        val state = _uiState.value
+        val media = state.media ?: run {
+            _uiState.update { it.copy(message = "Import a video first.") }
+            return
+        }
+        if (state.isRecognizing) return
+
+        recognitionJob?.cancel()
+        recognitionJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRecognizing = true,
+                    recognitionProgress = 0.02f,
+                    recognitionStatus = "Starting offline speech recognition…",
+                    lastEngineNote = null
+                )
+            }
+
+            val result = asrEngine.recognizeVideoSpeech(
+                sourceUri = media.uri,
+                modelInfo = state.modelSnapshot.selectedModel,
+                onProgress = { running ->
+                    _uiState.update {
+                        it.copy(
+                            isRecognizing = true,
+                            recognitionProgress = running.progress,
+                            recognitionStatus = running.status
+                        )
+                    }
+                }
+            )
+
+            when (result) {
+                is CaptionAsrProgress.Completed -> {
+                    pushUndoSnapshot()
+                    _uiState.update {
+                        it.copy(
+                            isRecognizing = false,
+                            recognitionProgress = 1f,
+                            recognitionStatus = "Done • ${result.segments.size} segment(s)",
+                            lastEngineNote = result.note ?: result.engineName,
+                            detectedLanguage = result.detectedLanguage,
+                            segments = result.segments,
+                            selectedSegmentId = result.segments.firstOrNull()?.id,
+                            seekRequestMs = result.segments.firstOrNull()?.startMs ?: 0L,
+                            message = "Generated ${result.segments.size} caption segment(s)."
+                        )
+                    }
+                    persistCurrentCaptionData()
+                }
+                is CaptionAsrProgress.Unavailable -> {
+                    _uiState.update {
+                        it.copy(
+                            isRecognizing = false,
+                            recognitionProgress = 0f,
+                            recognitionStatus = "",
+                            lastEngineNote = result.message,
+                            message = result.message
+                        )
+                    }
+                }
+                is CaptionAsrProgress.Cancelled -> {
+                    _uiState.update {
+                        it.copy(
+                            isRecognizing = false,
+                            recognitionProgress = 0f,
+                            recognitionStatus = "Cancelled",
+                            message = result.message
+                        )
+                    }
+                }
+                is CaptionAsrProgress.Failed -> {
+                    _uiState.update {
+                        it.copy(
+                            isRecognizing = false,
+                            recognitionProgress = 0f,
+                            recognitionStatus = "Failed",
+                            lastEngineNote = result.message,
+                            message = result.message
+                        )
+                    }
+                }
+                is CaptionAsrProgress.Running -> Unit
+            }
+        }
+    }
+
+    fun cancelSpeechRecognition() {
+        recognitionJob?.cancel()
+        recognitionJob = null
+        _uiState.update {
+            it.copy(
+                isRecognizing = false,
+                recognitionProgress = 0f,
+                recognitionStatus = "Cancelled",
+                message = "Speech recognition cancelled."
+            )
+        }
+    }
+
+    // ---- Caption Style & Output Options ----
+
+    fun selectAnimationStyle(style: CaptionAnimationStyle) {
+        updateConfig { it.copy(animationStyle = style) }
+    }
+
+    fun selectWordView(wordView: CaptionWordView) {
+        updateConfig { it.copy(wordView = wordView) }
+    }
+
+    fun selectVisibleRows(visibleRows: CaptionVisibleRows) {
+        updateConfig { it.copy(visibleRows = visibleRows) }
+    }
+
+    fun selectTextOutputMode(mode: CaptionTextOutputMode) {
+        updateConfig { it.copy(textOutputMode = mode) }
+    }
+
+    fun toggleWordHighlighting(enabled: Boolean) {
+        updateConfig { it.copy(wordHighlighting = enabled) }
+    }
+
+    fun toggleGlobalCaptionVisibility(visible: Boolean) {
+        updateConfig { it.copy(globalVisible = visible) }
+    }
+
+    fun toggleBackgroundPill(enabled: Boolean) {
+        updateConfig { it.copy(showBackgroundPill = enabled) }
+    }
+
+    fun setTextColor(argb: Long) {
+        updateConfig { it.copy(textColorArgb = argb) }
+    }
+
+    fun setHighlightColor(argb: Long) {
+        updateConfig { it.copy(highlightColorArgb = argb) }
+    }
+
+    fun setOverlayOpacity(opacity: Float) {
+        _uiState.update { it.copy(overlayOpacity = opacity.coerceIn(0f, 1f)) }
+    }
+
+    fun setVideoVolume(volume: Float) {
+        _uiState.update { it.copy(videoVolume = volume.coerceIn(0f, 1f)) }
+    }
+
+    fun toggleGreenScreenPreviewMode() {
+        _uiState.update { it.copy(isGreenScreenPreviewMode = !it.isGreenScreenPreviewMode) }
+    }
+
+    fun beginTransformGesture() {
+        if (pendingGestureSnapshot == null) {
+            val s = _uiState.value
+            pendingGestureSnapshot = CaptionEditSnapshot(s.segments, s.config)
+        }
+    }
+
+    fun updateCaptionTransform(offsetX: Float, offsetY: Float, scale: Float) {
+        val next = CaptionTransform(
+            offsetX = offsetX.coerceIn(-0.46f, 0.46f),
+            offsetY = offsetY.coerceIn(-0.46f, 0.46f),
+            scale = scale.coerceIn(0.45f, 3.0f)
+        )
+        _uiState.update { it.copy(config = it.config.copy(transform = next)) }
+    }
+
+    fun commitTransformGesture() {
+        pendingGestureSnapshot?.let { before ->
+            val current = _uiState.value
+            if (before.config.transform != current.config.transform) {
+                undoStack.addLast(before)
+                if (undoStack.size > 40) undoStack.removeFirst()
+                redoStack.clear()
+                _uiState.update {
+                    it.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty())
+                }
+                persistCurrentCaptionData()
+            }
+        }
+        pendingGestureSnapshot = null
+    }
+
+    fun resetCaptionTransform() {
+        updateConfig { it.copy(transform = CaptionTransform()) }
+    }
+
+    // ---- Playback ----
+
+    fun toggleVideoPlayPause() {
+        _uiState.update { it.copy(isVideoPlaying = !it.isVideoPlaying) }
+    }
+
+    fun setVideoPlaying(playing: Boolean) {
+        _uiState.update { it.copy(isVideoPlaying = playing) }
+    }
+
+    fun updateVideoPosition(posMs: Long) {
+        _uiState.update { it.copy(currentVideoPositionMs = posMs.coerceAtLeast(0L)) }
+    }
+
+    fun seekVideo(posMs: Long) {
+        val clamped = posMs.coerceIn(0L, _uiState.value.media?.durationMs ?: Long.MAX_VALUE)
+        _uiState.update { it.copy(currentVideoPositionMs = clamped, seekRequestMs = clamped) }
+    }
+
+    fun clearSeekRequest() {
+        _uiState.update { it.copy(seekRequestMs = null) }
+    }
+
+    // ---- Undo / Redo ----
+
+    private fun pushUndoSnapshot() {
+        val s = _uiState.value
+        undoStack.addLast(CaptionEditSnapshot(s.segments, s.config))
+        if (undoStack.size > 40) undoStack.removeFirst()
+        redoStack.clear()
+    }
+
+    private fun updateConfig(transform: (CaptionConfig) -> CaptionConfig) {
+        pushUndoSnapshot()
+        _uiState.update {
+            it.copy(
+                config = transform(it.config),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val current = _uiState.value
+        redoStack.addLast(CaptionEditSnapshot(current.segments, current.config))
+        val prev = undoStack.removeLast()
+        _uiState.update {
+            it.copy(
+                segments = prev.segments,
+                config = prev.config,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val current = _uiState.value
+        undoStack.addLast(CaptionEditSnapshot(current.segments, current.config))
+        val next = redoStack.removeLast()
+        _uiState.update {
+            it.copy(
+                segments = next.segments,
+                config = next.config,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    // ---- Caption Segment & Word Editing ----
+
+    fun selectAndJumpToSegment(segmentId: String) {
+        val seg = _uiState.value.segments.firstOrNull { it.id == segmentId } ?: return
+        _uiState.update {
+            it.copy(
+                selectedSegmentId = seg.id,
+                currentVideoPositionMs = seg.startMs,
+                seekRequestMs = seg.startMs
+            )
+        }
+    }
+
+    fun navigateSegment(delta: Int) {
+        val list = _uiState.value.segments
+        if (list.isEmpty()) return
+        val cur = _uiState.value.activeSegmentIndex.coerceAtLeast(0)
+        val nextIdx = (cur + delta).coerceIn(0, list.lastIndex)
+        selectAndJumpToSegment(list[nextIdx].id)
+    }
+
+    fun addCaptionSegmentAtPlayhead(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val s = _uiState.value
+        val dur = s.media?.durationMs ?: 10_000L
+        val startMs = s.currentVideoPositionMs.coerceIn(0L, (dur - 200L).coerceAtLeast(0L))
+        val endMs = (startMs + 2_500L).coerceAtMost(dur.coerceAtLeast(startMs + 1_000L))
+        val seg = CaptionSegment(
+            text = clean,
+            startMs = startMs,
+            endMs = endMs,
+            words = CaptionWordTimingBuilder.distributeWords(clean, startMs, endMs),
+            isVisible = true,
+            detectedLanguage = s.detectedLanguage
+        )
+        pushUndoSnapshot()
+        val updated = (s.segments + seg).sortedBy { it.startMs }
+        _uiState.update {
+            it.copy(
+                segments = updated,
+                selectedSegmentId = seg.id,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    fun updateSegment(segmentId: String, newText: String, newStartMs: Long, newEndMs: Long) {
+        val clean = newText.trim()
+        val safeStart = newStartMs.coerceAtLeast(0L)
+        val safeEnd = newEndMs.coerceAtLeast(safeStart + 120L)
+        pushUndoSnapshot()
+        val updated = _uiState.value.segments.map { seg ->
+            if (seg.id == segmentId) {
+                seg.copy(
+                    text = clean,
+                    startMs = safeStart,
+                    endMs = safeEnd,
+                    words = CaptionWordTimingBuilder.distributeWords(clean, safeStart, safeEnd)
+                )
+            } else seg
+        }.sortedBy { it.startMs }
+        _uiState.update {
+            it.copy(
+                segments = updated,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    fun toggleSegmentVisibility(segmentId: String) {
+        pushUndoSnapshot()
+        val updated = _uiState.value.segments.map { seg ->
+            if (seg.id == segmentId) seg.copy(isVisible = !seg.isVisible) else seg
+        }
+        _uiState.update {
+            it.copy(
+                segments = updated,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    fun deleteSegment(segmentId: String) {
+        pushUndoSnapshot()
+        val updated = _uiState.value.segments.filterNot { it.id == segmentId }
+        _uiState.update {
+            it.copy(
+                segments = updated,
+                selectedSegmentId = updated.firstOrNull()?.id,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    fun updateIndividualWord(
+        segmentId: String,
+        wordId: String,
+        newText: String,
+        newStartMs: Long,
+        newEndMs: Long
+    ) {
+        val clean = newText.trim()
+        if (clean.isEmpty()) return
+        pushUndoSnapshot()
+        val updated = _uiState.value.segments.map { seg ->
+            if (seg.id != segmentId) seg
+            else {
+                val baseWords = seg.effectiveWords()
+                val nextWords = baseWords.map { w ->
+                    if (w.id == wordId) {
+                        val sMs = newStartMs.coerceAtLeast(0L)
+                        val eMs = newEndMs.coerceAtLeast(sMs + 40L)
+                        w.copy(text = clean, startMs = sMs, endMs = eMs)
+                    } else w
+                }.sortedBy { it.startMs }
+                seg.copy(
+                    text = CaptionWordTimingBuilder.rebuildTextFromWords(nextWords),
+                    startMs = nextWords.minOf { it.startMs },
+                    endMs = nextWords.maxOf { it.endMs },
+                    words = nextWords
+                )
+            }
+        }.sortedBy { it.startMs }
+        _uiState.update {
+            it.copy(
+                segments = updated,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    fun deleteIndividualWord(segmentId: String, wordId: String) {
+        pushUndoSnapshot()
+        val updated = _uiState.value.segments.mapNotNull { seg ->
+            if (seg.id != segmentId) seg
+            else {
+                val remaining = seg.effectiveWords().filterNot { it.id == wordId }
+                if (remaining.isEmpty()) null
+                else seg.copy(
+                    text = CaptionWordTimingBuilder.rebuildTextFromWords(remaining),
+                    words = remaining
+                )
+            }
+        }
+        _uiState.update {
+            it.copy(
+                segments = updated,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    // ---- SRT Import & Download ----
+
+    fun importSrtFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val content = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (content.isNullOrBlank()) {
+                _uiState.update { it.copy(message = "Selected SRT file is empty or unreadable.") }
+                return@launch
+            }
+            val parsed = SrtCodec.parse(content)
+            if (parsed.isEmpty()) {
+                _uiState.update { it.copy(message = "No valid SRT subtitles found in file.") }
+                return@launch
+            }
+            pushUndoSnapshot()
+            _uiState.update {
+                it.copy(
+                    segments = parsed,
+                    selectedSegmentId = parsed.first().id,
+                    seekRequestMs = parsed.first().startMs,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    message = "Imported ${parsed.size} SRT subtitle(s)."
+                )
+            }
+            persistCurrentCaptionData()
+        }
+    }
+
+    fun writeSrtToUri(uri: Uri) {
+        val state = _uiState.value
+        val srt = SrtCodec.generate(state.segments, state.config.textOutputMode)
+        if (srt.isBlank()) {
+            _uiState.update { it.copy(message = "No visible captions to export as SRT.") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                appContext.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(srt) }
+                true
+            }.getOrDefault(false)
+            _uiState.update {
+                it.copy(message = if (ok) "SRT file saved with HH:MM:SS,mmm timestamps." else "Failed to save SRT file.")
+            }
+        }
+    }
+
+    fun buildSrtContent(): String {
+        val state = _uiState.value
+        return SrtCodec.generate(state.segments, state.config.textOutputMode)
+    }
+
+    fun buildLivePreviewProjectRecord(): CropProjectRecord? {
+        val s = _uiState.value
+        val media = s.media ?: return null
+        return CropProjectRecord(
+            id = s.currentProjectId ?: "caption_preview",
+            title = s.currentProjectTitle ?: media.displayName,
+            mediaTypeName = CropMediaType.VIDEO.name,
+            sourceUriString = media.uri.toString(),
+            localCopyPath = s.currentLocalCopyPath,
+            outputWidth = s.outputWidth,
+            outputHeight = s.outputHeight,
+            durationMs = media.durationMs,
+            exportedFilePath = s.lastExportedFilePath
+        )
+    }
+
+    // ---- Solid #00FF00 Green Screen MP4 Export ----
+
+    fun startGreenScreenExport() {
+        val state = _uiState.value
+        val media = state.media ?: run {
+            _uiState.update { it.copy(message = "Import a video first.") }
+            return
+        }
+        if (state.segments.isEmpty()) {
+            _uiState.update { it.copy(message = "Generate or import captions before exporting.") }
+            return
+        }
+
+        val jobId = UUID.randomUUID().toString()
+        val outW = state.outputWidth
+        val outH = state.outputHeight
+        val targetBps = (outW.toLong() * outH.toLong() * 5L).coerceIn(2_500_000L, 18_000_000L).toInt()
+        val newJob = CropExportJob(
+            jobId = jobId,
+            notificationId = 5100 + state.exportJobs.size,
+            projectId = state.currentProjectId ?: "caption",
+            projectTitle = state.currentProjectTitle ?: media.displayName,
+            mediaType = CropMediaType.VIDEO,
+            formatLabel = "Green MP4",
+            outputWidth = outW,
+            outputHeight = outH,
+            clickedAtMs = System.currentTimeMillis(),
+            progress = 0f,
+            statusText = "Starting solid #00FF00 caption export…",
+            status = CropExportJobStatus.RUNNING
+        )
+
+        _uiState.update { it.copy(exportJobs = listOf(newJob) + it.exportJobs) }
+
+        val coroutineJob = viewModelScope.launch {
+            val result = try {
+                CaptionGreenScreenExporter.exportGreenScreenCaptionVideo(
+                    context = appContext,
+                    media = media,
+                    segments = state.segments,
+                    config = state.config,
+                    outputWidth = outW,
+                    outputHeight = outH,
+                    targetBitrateBps = targetBps,
+                    includeOriginalAudio = true,
+                    onProgress = { progress, text ->
+                        _uiState.update { cur ->
+                            cur.copy(
+                                exportJobs = cur.exportJobs.map { j ->
+                                    if (j.jobId == jobId) j.copy(progress = progress, statusText = text) else j
+                                }
+                            )
+                        }
+                    }
+                )
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _uiState.update { cur ->
+                    cur.copy(exportJobs = cur.exportJobs.filterNot { it.jobId == jobId })
+                }
+                return@launch
+            }
+
+            when (result) {
+                is CropExportState.Success -> {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            lastExportedFilePath = result.outputPath,
+                            exportJobs = cur.exportJobs.map { j ->
+                                if (j.jobId == jobId) {
+                                    j.copy(
+                                        progress = 1f,
+                                        status = CropExportJobStatus.COMPLETED,
+                                        statusText = if (result.savedToGallery) "Saved to Gallery" else "Ready",
+                                        completedAtMs = System.currentTimeMillis(),
+                                        outputPath = result.outputPath,
+                                        fileName = result.fileName,
+                                        savedToGallery = result.savedToGallery,
+                                        galleryUriString = result.galleryUriString
+                                    )
+                                } else j
+                            },
+                            message = "Solid #00FF00 caption video exported (${result.fileName})."
+                        )
+                    }
+                    state.currentProjectId?.let { pid ->
+                        projectsRepo.getProjectById(pid)?.let { existing ->
+                            projectsRepo.upsertProject(
+                                existing.copy(
+                                    exportedFilePath = result.outputPath,
+                                    exportedGalleryUriString = result.galleryUriString,
+                                    exportedFormatLabel = "Green MP4",
+                                    exportedWidth = outW,
+                                    exportedHeight = outH,
+                                    exportedAtMs = System.currentTimeMillis(),
+                                    updatedAtMs = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                }
+                is CropExportState.Error -> {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            exportJobs = cur.exportJobs.map { j ->
+                                if (j.jobId == jobId) {
+                                    j.copy(
+                                        status = CropExportJobStatus.FAILED,
+                                        statusText = "Export failed",
+                                        errorMessage = result.message
+                                    )
+                                } else j
+                            },
+                            message = result.message
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
+        exportJobCoroutines[jobId] = coroutineJob
+    }
+
+    fun cancelExportJob(jobId: String) {
+        exportJobCoroutines.remove(jobId)?.cancel()
+        _uiState.update { cur ->
+            cur.copy(exportJobs = cur.exportJobs.filterNot { it.jobId == jobId })
+        }
+    }
+
+    fun dismissExportJob(jobId: String) {
+        _uiState.update { cur ->
+            cur.copy(exportJobs = cur.exportJobs.filterNot { it.jobId == jobId })
+        }
+    }
+
+    class Factory(private val appContext: Context) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return CaptionToolViewModel(appContext) as T
+        }
+    }
+}
