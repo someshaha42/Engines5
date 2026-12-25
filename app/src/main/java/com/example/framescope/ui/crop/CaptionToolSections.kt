@@ -82,9 +82,8 @@ import com.example.framescope.caption.CaptionVisibleRows
 import com.example.framescope.caption.CaptionWord
 import com.example.framescope.caption.CaptionWordView
 import com.example.framescope.caption.SrtCodec
-import com.example.framescope.caption.TinyAsrDependencyType
-import com.example.framescope.caption.TinyAsrModelManager
-import com.example.framescope.caption.TinyAsrModelSnapshot
+import com.example.framescope.caption.WhisperModelManager
+import com.example.framescope.caption.WhisperModelSnapshot
 import com.example.framescope.ui.components.NeumorphicGlassCard
 import com.example.framescope.ui.theme.FrameScopeColors
 
@@ -148,21 +147,19 @@ internal fun CaptionPlaybackScrubberCard(
 }
 
 /**
- * 1. TinyASR Model Options Card
- * User imports .tzf / .tzf.gz directly from device storage — zero bundled model files.
- * Speech-to-text default language is fixed to English with NO language picker option.
+ * 1. Whisper.cpp GGML Model Options Card
+ * User imports ggml-small.en-q8_0.bin or ggml-base.en-q8_0.bin directly from device storage.
+ * Zero bundled models, zero optional dependency pickers, fixed English mode (en-US / en / en-GB).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun TinyAsrModelOptionsCard(
-    snapshot: TinyAsrModelSnapshot,
+internal fun WhisperModelOptionsCard(
+    snapshot: WhisperModelSnapshot,
     isImporting: Boolean,
     onImportModel: () -> Unit,
     onReplaceModel: (String) -> Unit,
     onSelectModel: (String) -> Unit,
-    onRemoveModel: (String) -> Unit,
-    onImportDependency: (TinyAsrDependencyType) -> Unit,
-    onRemoveDependency: (TinyAsrDependencyType) -> Unit
+    onRemoveModel: (String) -> Unit
 ) {
     val selected = snapshot.selectedModel
 
@@ -177,29 +174,11 @@ internal fun TinyAsrModelOptionsCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "TinyASR Model Options",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = FrameScopeColors.TextPrimary
-                )
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = FrameScopeColors.SelectionBlueTint,
-                    border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.5f))
-                ) {
-                    Text(
-                        text = "Default: English",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = FrameScopeColors.SelectionBlue,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
+            Text(
+                text = "Whisper Model (.bin)",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = FrameScopeColors.TextPrimary
+            )
 
             if (isImporting) {
                 Row(
@@ -212,7 +191,7 @@ internal fun TinyAsrModelOptionsCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Importing & inspecting .tzf / .tzf.gz model…",
+                        text = "Importing & validating GGML .bin model…",
                         style = MaterialTheme.typography.bodySmall,
                         color = FrameScopeColors.TextSecondary
                     )
@@ -249,21 +228,16 @@ internal fun TinyAsrModelOptionsCard(
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = selected.tzfVersion,
+                                text = selected.quantization,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = FrameScopeColors.ReadyGreen
                             )
                         }
                         Text(
-                            text = "File: ${selected.fileName} • ${TinyAsrModelManager.formatFileSize(selected.sizeBytes)} • SHA: ${selected.sha256Prefix}",
+                            text = "File: ${selected.fileName} • ${WhisperModelManager.formatFileSize(selected.sizeBytes)} • SHA: ${selected.sha256Prefix}",
                             style = MaterialTheme.typography.labelSmall,
                             color = FrameScopeColors.TextSecondary,
                             maxLines = 2
-                        )
-                        Text(
-                            text = "Languages: ${selected.supportedLanguages.joinToString(", ") { TinyAsrModelManager.formatLanguageDisplay(it) }}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = FrameScopeColors.TextPrimary
                         )
                         Text(
                             text = selected.notes,
@@ -280,7 +254,7 @@ internal fun TinyAsrModelOptionsCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "No TinyASR model imported yet. Import en-ru-uk.tzf.gz (or any .tzf / .tzf.gz file) directly from your device storage. Models are never bundled inside the APK.",
+                        text = "Import ggml-small.en-q8_0.bin or ggml-base.en-q8_0.bin from your device storage to run offline Whisper speech-to-caption directly on this phone.",
                         style = MaterialTheme.typography.bodySmall,
                         color = FrameScopeColors.TextSecondary,
                         modifier = Modifier.padding(10.dp)
@@ -361,59 +335,6 @@ internal fun TinyAsrModelOptionsCard(
                     }
                 }
             }
-
-            HorizontalDivider(color = FrameScopeColors.BorderSubtle.copy(alpha = 0.6f))
-
-            Text(
-                text = "Model Dependencies (Optional)",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = FrameScopeColors.TextSecondary
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TinyAsrDependencyType.entries.forEach { depType ->
-                    val existing = snapshot.dependencies[depType]
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(FrameScopeColors.InnerSurface)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = depType.displayName,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = FrameScopeColors.TextPrimary
-                            )
-                            Text(
-                                text = existing?.let { "${it.fileName} (${TinyAsrModelManager.formatFileSize(it.sizeBytes)})" }
-                                    ?: depType.expectedHint,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (existing != null) FrameScopeColors.ReadyGreen else FrameScopeColors.TextMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (existing != null) {
-                            TextButton(
-                                onClick = { onRemoveDependency(depType) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Text("Remove", color = FrameScopeColors.SpecRedText, style = MaterialTheme.typography.labelSmall)
-                            }
-                        } else {
-                            TextButton(
-                                onClick = { onImportDependency(depType) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Text("Import", color = FrameScopeColors.SelectionBlue, style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -449,12 +370,12 @@ internal fun SpeechRecognitionCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Automatic Speech Recognition",
+                    text = "Speech Recognition",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = FrameScopeColors.TextPrimary
                 )
                 Text(
-                    text = "English • ${detectedLanguage.uppercase()} • No Symbols",
+                    text = "No Symbols • White Text",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = FrameScopeColors.ReadyGreen
                 )
@@ -691,22 +612,17 @@ internal fun WordViewAndRowsCard(
 }
 
 /**
- * Caption Display Controls: Visibility, Word Highlighting, Background Pill, Scale/Position Reset, Colors
+ * Caption Display Controls: Visibility, Word Highlighting, Scale & Position Reset.
+ * Text color is permanently white (#FFFFFF) with NO background box/pill option.
  */
 @Composable
 internal fun CaptionDisplayControlsCard(
     config: CaptionConfig,
     onToggleVisible: (Boolean) -> Unit,
     onToggleHighlight: (Boolean) -> Unit,
-    onTogglePill: (Boolean) -> Unit,
     onScaleChange: (Float) -> Unit,
-    onResetTransform: () -> Unit,
-    onTextColor: (Long) -> Unit,
-    onHighlightColor: (Long) -> Unit
+    onResetTransform: () -> Unit
 ) {
-    val highlightSwatches = listOf(0xFFFFE042L, 0xFF38BDF8L, 0xFFFF5E7EL, 0xFFFFFFFFL)
-    val textSwatches = listOf(0xFFFFFFFFL, 0xFF111827L, 0xFFFFF3C4L, 0xFFBAE6FDL)
-
     NeumorphicGlassCard(
         cornerRadius = 18.dp,
         elevation = 5.dp,
@@ -767,19 +683,6 @@ internal fun CaptionDisplayControlsCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Dark Backdrop Pill", style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                Switch(
-                    checked = config.showBackgroundPill,
-                    onCheckedChange = onTogglePill,
-                    colors = SwitchDefaults.colors(checkedTrackColor = FrameScopeColors.SelectionBlue)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
@@ -801,48 +704,7 @@ internal fun CaptionDisplayControlsCard(
                         .testTag("caption_zoom_slider")
                 )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Text", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextSecondary)
-                    textSwatches.forEach { argb ->
-                        ColorDot(argb = argb, selected = config.textColorArgb == argb, onClick = { onTextColor(argb) })
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Active", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextSecondary)
-                    highlightSwatches.forEach { argb ->
-                        ColorDot(argb = argb, selected = config.highlightColorArgb == argb, onClick = { onHighlightColor(argb) })
-                    }
-                }
-            }
         }
-    }
-}
-
-@Composable
-private fun ColorDot(argb: Long, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(Color(argb.toInt()))
-                .border(
-                    width = if (selected) 2.5.dp else 1.dp,
-                    color = if (selected) FrameScopeColors.SelectionBlue else Color.Gray,
-                    shape = CircleShape
-                )
-        )
     }
 }
 

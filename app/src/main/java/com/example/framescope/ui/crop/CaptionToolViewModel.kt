@@ -25,9 +25,9 @@ import com.example.framescope.caption.CaptionWord
 import com.example.framescope.caption.CaptionWordTimingBuilder
 import com.example.framescope.caption.CaptionWordView
 import com.example.framescope.caption.SrtCodec
-import com.example.framescope.caption.TinyAsrDependencyType
-import com.example.framescope.caption.TinyAsrModelManager
-import com.example.framescope.caption.TinyAsrModelSnapshot
+import com.example.framescope.caption.WhisperModelManager
+import com.example.framescope.caption.WhisperModelSnapshot
+import com.example.framescope.caption.WhisperRuntimeCache
 import com.example.framescope.crop.CanvasAspectMode
 import com.example.framescope.crop.CropAspectRatio
 import com.example.framescope.crop.CropExportJob
@@ -66,8 +66,8 @@ data class CaptionToolUiState(
     val recentProjects: List<CropProjectRecord> = emptyList(),
     val projectThumbnails: Map<String, Bitmap> = emptyMap(),
 
-    // TinyASR Model state
-    val modelSnapshot: TinyAsrModelSnapshot = TinyAsrModelSnapshot(),
+    // Whisper GGML Model state
+    val modelSnapshot: WhisperModelSnapshot = WhisperModelSnapshot(),
     val isImportingModel: Boolean = false,
 
     // Speech Recognition state
@@ -123,7 +123,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
 
     private val projectsRepo = CropProjectsRepository(appContext, projectsFileName = "caption_projects.json")
     private val captionRepo = CaptionProjectRepository(appContext)
-    private val modelManager = TinyAsrModelManager(appContext)
+    private val modelManager = WhisperModelManager(appContext)
     private val asrEngine = CaptionAsrEngine(appContext)
 
     private val _uiState = MutableStateFlow(CaptionToolUiState())
@@ -186,7 +186,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
         }
     }
 
-    // ---- Model Options ----
+    // ---- Whisper GGML Model Options ----
 
     fun importModel(uri: Uri) {
         viewModelScope.launch {
@@ -199,14 +199,14 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
                         current.copy(
                             modelSnapshot = snap,
                             isImportingModel = false,
-                            message = "Imported ${info.displayName} (${info.tzfVersion}). Default language: English."
+                            message = "Imported ${info.displayName} (${WhisperModelManager.formatFileSize(info.sizeBytes)})."
                         )
                     },
                     onFailure = { err ->
                         current.copy(
                             modelSnapshot = snap,
                             isImportingModel = false,
-                            message = err.message ?: "Failed to import model file."
+                            message = err.message ?: "Failed to import Whisper .bin model."
                         )
                     }
                 )
@@ -232,7 +232,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
                         current.copy(
                             modelSnapshot = snap,
                             isImportingModel = false,
-                            message = err.message ?: "Failed to replace model."
+                            message = err.message ?: "Failed to replace Whisper model."
                         )
                     }
                 )
@@ -258,33 +258,16 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
             _uiState.update {
                 it.copy(
                     modelSnapshot = snap,
-                    message = "Model removed from app storage."
+                    message = "Whisper model removed from app storage."
                 )
             }
         }
     }
 
-    fun importDependency(type: TinyAsrDependencyType, uri: Uri) {
+    override fun onCleared() {
+        super.onCleared()
         viewModelScope.launch {
-            val res = modelManager.importDependency(type, uri)
-            val snap = modelManager.loadSnapshot()
-            _uiState.update {
-                res.fold(
-                    onSuccess = { dep ->
-                        it.copy(modelSnapshot = snap, message = "${type.displayName} imported (${dep.fileName}).")
-                    },
-                    onFailure = { err ->
-                        it.copy(modelSnapshot = snap, message = err.message ?: "Failed to import dependency.")
-                    }
-                )
-            }
-        }
-    }
-
-    fun removeDependency(type: TinyAsrDependencyType) {
-        viewModelScope.launch {
-            val snap = modelManager.removeDependency(type)
-            _uiState.update { it.copy(modelSnapshot = snap, message = "${type.displayName} removed.") }
+            WhisperRuntimeCache.releaseAll()
         }
     }
 
@@ -589,18 +572,6 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
 
     fun toggleGlobalCaptionVisibility(visible: Boolean) {
         updateConfig { it.copy(globalVisible = visible) }
-    }
-
-    fun toggleBackgroundPill(enabled: Boolean) {
-        updateConfig { it.copy(showBackgroundPill = enabled) }
-    }
-
-    fun setTextColor(argb: Long) {
-        updateConfig { it.copy(textColorArgb = argb) }
-    }
-
-    fun setHighlightColor(argb: Long) {
-        updateConfig { it.copy(highlightColorArgb = argb) }
     }
 
     fun setOverlayOpacity(opacity: Float) {

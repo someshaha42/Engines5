@@ -55,10 +55,7 @@ object CaptionCanvasRenderer {
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
-    private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val pillRect = RectF()
+    private val guideRect = RectF()
 
     fun computeVisibleRows(
         segments: List<CaptionSegment>,
@@ -211,14 +208,8 @@ object CaptionCanvasRenderer {
         val centerY = (height * 0.5f) + (config.transform.offsetY.coerceIn(-0.48f, 0.48f) * height)
         val topY = centerY - totalBlockHeight * 0.5f
 
-        val normalColor = config.textColorArgb.toInt()
-        val highlightColor = config.highlightColorArgb.toInt()
-        val mutedColor = Color.argb(
-            180,
-            Color.red(normalColor),
-            Color.green(normalColor),
-            Color.blue(normalColor)
-        )
+        val whiteColor = Color.WHITE
+        val mutedWhite = Color.argb(185, 255, 255, 255)
 
         val fm = textPaint.fontMetrics
         val baselineOffset = -(fm.ascent + fm.descent) * 0.5f
@@ -229,20 +220,6 @@ object CaptionCanvasRenderer {
             if (lw > maxLineW) maxLineW = lw
         }
 
-        if (config.showBackgroundPill) {
-            val padX = baseFontPx * 0.52f
-            val padY = baseFontPx * 0.26f
-            pillRect.set(
-                centerX - maxLineW * 0.5f - padX,
-                topY - padY,
-                centerX + maxLineW * 0.5f + padX,
-                topY + totalBlockHeight + padY
-            )
-            pillPaint.color = Color.argb(185, 12, 18, 30)
-            val corner = baseFontPx * 0.34f
-            canvas.drawRoundRect(pillRect, corner, corner, pillPaint)
-        }
-
         if (drawBoundsGuide) {
             val padX = baseFontPx * 0.62f
             val padY = baseFontPx * 0.34f
@@ -251,13 +228,13 @@ object CaptionCanvasRenderer {
                 strokeWidth = 2.5f
                 color = Color.argb(175, 255, 255, 255)
             }
-            pillRect.set(
+            guideRect.set(
                 centerX - maxLineW * 0.5f - padX,
                 topY - padY,
                 centerX + maxLineW * 0.5f + padX,
                 topY + totalBlockHeight + padY
             )
-            canvas.drawRoundRect(pillRect, baseFontPx * 0.38f, baseFontPx * 0.38f, guidePaint)
+            canvas.drawRoundRect(guideRect, baseFontPx * 0.38f, baseFontPx * 0.38f, guidePaint)
         }
 
         finalLines.forEachIndexed { lineIdx, line ->
@@ -270,10 +247,9 @@ object CaptionCanvasRenderer {
                 val rowOffset = item.rowOffsetFromActive
                 val isHighlighted = config.wordHighlighting && tok.isActive
                 val baseColor = when {
-                    isHighlighted -> highlightColor
-                    rowOffset != 0 -> mutedColor
-                    tok.isPast -> normalColor
-                    else -> normalColor
+                    isHighlighted -> whiteColor
+                    rowOffset != 0 -> mutedWhite
+                    else -> whiteColor
                 }
 
                 // Exact timestamp-synchronized animation parameters

@@ -442,6 +442,53 @@ object CaptionAudioExtractor {
         return split
     }
 
+    /**
+     * Wraps a raw headerless 16 kHz mono 16-bit signed PCM file in a standard 44-byte
+     * RIFF/WAVE container so whisper.cpp decodes it directly at native speed.
+     */
+    fun writeWavFromPcm16(
+        pcmFile: File,
+        wavFile: File,
+        sampleRateHz: Int = TARGET_SAMPLE_RATE,
+        channels: Int = 1,
+        bitsPerSample: Int = 16
+    ) {
+        val dataSize = pcmFile.length().coerceAtLeast(0L)
+        val byteRate = sampleRateHz.toLong() * channels * (bitsPerSample / 8)
+        val blockAlign = (channels * (bitsPerSample / 8)).toShort()
+        val riffChunkSize = (36L + dataSize).coerceAtMost(UInt.MAX_VALUE.toLong()).toInt()
+        val dataSizeInt = dataSize.coerceAtMost(UInt.MAX_VALUE.toLong()).toInt()
+
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put('R'.code.toByte()); put('I'.code.toByte()); put('F'.code.toByte()); put('F'.code.toByte())
+            putInt(riffChunkSize)
+            put('W'.code.toByte()); put('A'.code.toByte()); put('V'.code.toByte()); put('E'.code.toByte())
+            put('f'.code.toByte()); put('m'.code.toByte()); put('t'.code.toByte()); put(' '.code.toByte())
+            putInt(16) // PCM subchunk size
+            putShort(1.toShort()) // AudioFormat = PCM
+            putShort(channels.toShort())
+            putInt(sampleRateHz)
+            putInt(byteRate.toInt())
+            putShort(blockAlign)
+            putShort(bitsPerSample.toShort())
+            put('d'.code.toByte()); put('a'.code.toByte()); put('t'.code.toByte()); put('a'.code.toByte())
+            putInt(dataSizeInt)
+        }
+
+        BufferedOutputStream(FileOutputStream(wavFile), 64 * 1024).use { out ->
+            out.write(header.array())
+            BufferedInputStream(FileInputStream(pcmFile), 64 * 1024).use { input ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                }
+            }
+            out.flush()
+        }
+    }
+
     private fun MediaFormat.getIntegerOrDefault(key: String, default: Int): Int {
         return if (containsKey(key)) getInteger(key) else default
     }

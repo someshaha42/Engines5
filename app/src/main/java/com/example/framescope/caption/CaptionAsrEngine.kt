@@ -16,6 +16,8 @@ import android.speech.RecognitionPart
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
+import dev.ffmpegkit.whisper.Whisper
+import dev.ffmpegkit.whisper.WhisperConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,36 +29,33 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.util.Locale
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 
 /**
- * Single-session streaming speech-to-caption engine built for Android API 33–36.
+ * On-device speech-to-caption engine:
  *
- * Key design fixes for ERROR_TOO_MANY_REQUESTS (error #10):
- * - Streams the ENTIRE extracted 16 kHz mono PCM audio in ONE SpeechRecognizer session
- *   using RecognizerIntent.EXTRA_SEGMENTED_SESSION + ParcelFileDescriptor.createPipe()
- *   (instead of firing 8–32 rapid-fire requests that trigger Android rate limiting).
- * - Immediately stops retrying when ERROR_TOO_MANY_REQUESTS (10) is returned so the
- *   service quota cools down instead of getting extended.
- * - Uses fixed English ("en-US") default with no language-picker UI.
- * - Extracts genuine word-level timestamps from RecognitionPart when provided by the engine.
- * - Strips all commas, periods, and punctuation/symbols from recognized speech output.
+ * 1) PRIMARY (when user imports ggml-small.en-q8_0.bin or ggml-base.en-q8_0.bin):
+ *    Runs REAL native whisper.cpp (libwhisper.so) 100% offline directly on the imported
+ *    GGML model using a 16 kHz mono 16-bit PCM WAV extracted from the video.
+ *    Produces genuine timestamps with zero SpeechRecognizer rate limits (#10).
+ *
+ * 2) FALLBACK (when no Whisper .bin model is imported yet):
+ *    Uses Android SpeechRecognizer in ONE single streaming EXTRA_SEGMENTED_SESSION
+ *    request with automatic English locale resolution (en-US -> en -> en-GB).
+ *
+ * All captions strip commas, full stops, and punctuation/symbols automatically.
  */
 class CaptionAsrEngine(private val context: Context) {
 
     private data class RawSegment(
         val text: String,
-        val words: List<CaptionWord> = emptyList(),
-        val detectedLanguage: String? = null
+        val words: List<CaptionWord> = emptyList()
     )
 
     private sealed interface SessionOutcome {
-        data class Success(
-            val segments: List<RawSegment>,
-            val backendLabel: String
-        ) : SessionOutcome
-
+        data class Success(val segments: List<RawSegment>, val backendLabel: String) : SessionOutcome
         data class Error(
             val errorCode: Int?,
             val message: String,
@@ -70,14 +69,17 @@ class CaptionAsrEngine(private val context: Context) {
         SYSTEM_SEGMENTED("System SpeechRecognizer", onDevice = false, preferOffline = false)
     }
 
+    private val nonSpeechTagRegex = Regex("""(\[[^\]]*\]|\([^)]*\))""")
+
     suspend fun recognizeVideoSpeech(
         sourceUri: Uri,
-        modelInfo: TinyAsrModelInfo?,
+        modelInfo: WhisperModelInfo?,
         onProgress: (CaptionAsrProgress.Running) -> Unit
     ): CaptionAsrProgress {
         var extracted: ExtractedSpeechAudio? = null
+        var wavFile: File? = null
         return try {
-            onProgress(CaptionAsrProgress.Running(0.03f, "Extracting speech audio…"))
+            onProgress(CaptionAsrProgress.Running(0.03f, "Extracting 16 kHz speech audio…"))
             val extractResult = CaptionAudioExtractor.extract16kMonoPcm(context, sourceUri) { p, msg ->
                 onProgress(CaptionAsrProgress.Running(p, msg))
             }
@@ -95,6 +97,101 @@ class CaptionAsrEngine(private val context: Context) {
                 )
             }
 
+            // ---- PATH 1: Native whisper.cpp GGML inference (when model .bin is imported) ----
+            if (modelInfo != null) {
+                val modelFile = File(modelInfo.localPath)
+                if (!modelFile.exists() || modelFile.length() == 0L) {
+                    return CaptionAsrProgress.Failed("Imported Whisper model file is missing. Please re-import it.")
+                }
+
+                onProgress(CaptionAsrProgress.Running(0.55f, "Preparing audio for ${modelInfo.displayName}…"))
+                val outWav = File(extracted.pcmFile.parentFile, "whisper_in_${System.nanoTime()}.wav")
+                wavFile = outWav
+                withContext(Dispatchers.IO) {
+                    CaptionAudioExtractor.writeWavFromPcm16(
+                        pcmFile = extracted.pcmFile,
+                        wavFile = outWav,
+                        sampleRateHz = CaptionAudioExtractor.TARGET_SAMPLE_RATE,
+                        channels = 1,
+                        bitsPerSample = 16
+                    )
+                }
+
+                if (!coroutineContext.isActive) return CaptionAsrProgress.Cancelled()
+
+                onProgress(CaptionAsrProgress.Running(0.62f, "Loading ${modelInfo.displayName}…"))
+                val whisperModel = WhisperRuntimeCache.getOrLoad(context, modelFile.absolutePath)
+
+                if (!coroutineContext.isActive) return CaptionAsrProgress.Cancelled()
+
+                val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+                onProgress(CaptionAsrProgress.Running(0.72f, "Transcribing offline with Whisper (${modelInfo.modelTier})…"))
+
+                val result = Whisper.transcribe(
+                    model = whisperModel,
+                    audioPath = outWav.absolutePath,
+                    config = WhisperConfig(
+                        language = "en",
+                        translate = false,
+                        threads = threads,
+                        printTimestamps = true
+                    )
+                )
+
+                if (!coroutineContext.isActive) return CaptionAsrProgress.Cancelled()
+
+                val builtSegments = mutableListOf<CaptionSegment>()
+                if (result.segments.isNotEmpty()) {
+                    for (seg in result.segments) {
+                        val cleanText = cleanWhisperText(seg.text)
+                        if (cleanText.isEmpty()) continue
+                        val sMs = seg.startMs.coerceIn(0L, extracted.durationMs)
+                        val eMs = seg.endMs.coerceIn(sMs + 180L, extracted.durationMs.coerceAtLeast(sMs + 180L))
+                        val words = CaptionWordTimingBuilder.distributeWords(cleanText, sMs, eMs)
+                        if (words.isNotEmpty()) {
+                            builtSegments += CaptionSegment(
+                                text = cleanText,
+                                startMs = sMs,
+                                endMs = eMs,
+                                words = words,
+                                isVisible = true,
+                                detectedLanguage = "en"
+                            )
+                        }
+                    }
+                } else {
+                    val cleanAll = cleanWhisperText(result.text)
+                    if (cleanAll.isNotEmpty()) {
+                        val eMs = extracted.durationMs.coerceAtLeast(400L)
+                        builtSegments += CaptionSegment(
+                            text = cleanAll,
+                            startMs = 0L,
+                            endMs = eMs,
+                            words = CaptionWordTimingBuilder.distributeWords(cleanAll, 0L, eMs),
+                            isVisible = true,
+                            detectedLanguage = "en"
+                        )
+                    }
+                }
+
+                if (builtSegments.isEmpty()) {
+                    return CaptionAsrProgress.Unavailable(
+                        message = "Whisper scanned ${extracted.durationMs / 1000}s audio but detected no English speech.",
+                        speechIntervalsMs = extracted.speechIntervalsMs
+                    )
+                }
+
+                val secs = (result.processingTimeMs / 1000.0)
+                onProgress(CaptionAsrProgress.Running(1f, "Generated ${builtSegments.size} caption segment(s)."))
+                return CaptionAsrProgress.Completed(
+                    segments = builtSegments.sortedBy { it.startMs },
+                    detectedLanguage = "en",
+                    engineName = modelInfo.displayName,
+                    note = "Offline whisper.cpp (${modelInfo.modelTier} ${modelInfo.quantization}) • English • ${String.format(Locale.US, "%.1f", secs)}s"
+                )
+            }
+
+            // ---- PATH 2: Android SpeechRecognizer fallback (single segmented session, English auto-fallback) ----
             val hasRecordPermission = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
@@ -106,7 +203,6 @@ class CaptionAsrEngine(private val context: Context) {
                 od to sys
             }
 
-            // Strictly ordered minimal backend list — max 1 attempt per tier to avoid error #10 rate limits!
             val backends = buildList {
                 if (onDeviceAvail) add(SessionBackend.ON_DEVICE_SEGMENTED)
                 if (systemAvail) {
@@ -116,17 +212,13 @@ class CaptionAsrEngine(private val context: Context) {
             }
 
             if (backends.isEmpty()) {
-                val modelLabel = modelInfo?.displayName ?: "TinyASR"
-                val extra = if (!TinyAsrNativeBridge.isNativeLibraryLoaded) {
-                    " Note: Android SpeechRecognizer service is unavailable on this device, and libtinyasr.so is not bundled in this APK."
-                } else ""
                 return CaptionAsrProgress.Unavailable(
-                    message = "Extracted ${extracted.durationMs / 1000}s audio for $modelLabel.$extra Import a valid .srt file or add captions manually.",
+                    message = "Import a Whisper model (ggml-base.en-q8_0.bin or ggml-small.en-q8_0.bin) for offline speech generation, or import an .srt file.",
                     speechIntervalsMs = extracted.speechIntervalsMs
                 )
             }
 
-            val supportedLangs = modelInfo?.supportedLanguages?.ifEmpty { listOf("en") } ?: listOf("en")
+            val englishLocale = resolveBestEnglishLocale()
             var chosenSegments: List<RawSegment> = emptyList()
             var usedBackendLabel: String? = null
             var lastErrorCode: Int? = null
@@ -135,36 +227,21 @@ class CaptionAsrEngine(private val context: Context) {
             for ((idx, backend) in backends.withIndex()) {
                 if (!coroutineContext.isActive) return CaptionAsrProgress.Cancelled()
 
-                // Give the recognition service a clean cooldown before switching backends.
                 if (idx > 0) {
-                    onProgress(
-                        CaptionAsrProgress.Running(
-                            0.62f,
-                            "Retrying with ${backend.label}…"
-                        )
-                    )
+                    onProgress(CaptionAsrProgress.Running(0.62f, "Retrying with ${backend.label} ($englishLocale)…"))
                     delay(1_200L)
                 } else {
-                    onProgress(
-                        CaptionAsrProgress.Running(
-                            0.55f,
-                            "Generating speech captions (single session)…"
-                        )
-                    )
+                    onProgress(CaptionAsrProgress.Running(0.55f, "Generating English speech ($englishLocale)…"))
                 }
 
                 val outcome = runSingleSegmentedSession(
                     pcmFile = extracted.pcmFile,
                     audioDurationMs = extracted.durationMs,
+                    languageTag = englishLocale,
                     backend = backend,
                     onSegmentProgress = { segCount ->
                         val frac = (0.56f + (segCount * 0.04f)).coerceAtMost(0.94f)
-                        onProgress(
-                            CaptionAsrProgress.Running(
-                                frac,
-                                "Recognized $segCount speech segment(s)…"
-                            )
-                        )
+                        onProgress(CaptionAsrProgress.Running(frac, "Recognized $segCount segment(s)…"))
                     }
                 )
 
@@ -184,12 +261,9 @@ class CaptionAsrEngine(private val context: Context) {
                             usedBackendLabel = backend.label
                             break
                         }
-                        // CRITICAL: Stop immediately on rate limit (#10) — retrying extends the cooldown!
-                        if (outcome.errorCode == SpeechRecognizer.ERROR_TOO_MANY_REQUESTS) {
-                            break
-                        }
-                        // Do not keep retrying if permission is explicitly denied.
-                        if (outcome.errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        if (outcome.errorCode == SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ||
+                            outcome.errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                        ) {
                             break
                         }
                     }
@@ -199,17 +273,17 @@ class CaptionAsrEngine(private val context: Context) {
             if (chosenSegments.isEmpty()) {
                 val hint = when {
                     lastErrorCode == SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ->
-                        " Please wait 30–60 seconds before tapping Generate Speech again."
+                        " Import ggml-base.en-q8_0.bin or ggml-small.en-q8_0.bin for unlimited offline Whisper recognition."
                     !hasRecordPermission && (
                         lastErrorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
                             lastErrorCode == SpeechRecognizer.ERROR_AUDIO
-                        ) -> " Allow Microphone permission so Android SpeechRecognizer can process video audio."
-                    else -> ""
+                        ) -> " Allow Microphone permission or import a Whisper .bin model for offline recognition."
+                    else -> " Import ggml-base.en-q8_0.bin or ggml-small.en-q8_0.bin for best offline results."
                 }
                 return CaptionAsrProgress.Unavailable(
                     message = buildString {
                         append("Scanned ${extracted.durationMs / 1000}s audio. ")
-                        append(lastErrorMsg ?: "No spoken words were detected.")
+                        append(lastErrorMsg ?: "No English speech detected.")
                         append(hint)
                     },
                     speechIntervalsMs = extracted.speechIntervalsMs
@@ -219,46 +293,65 @@ class CaptionAsrEngine(private val context: Context) {
             val finalSegments = alignSegmentsToTimeline(
                 rawSegments = chosenSegments,
                 speechIntervalsMs = extracted.speechIntervalsMs,
-                totalDurationMs = extracted.durationMs,
-                supportedLanguages = supportedLangs
+                totalDurationMs = extracted.durationMs
             )
 
             if (finalSegments.isEmpty()) {
                 return CaptionAsrProgress.Unavailable(
-                    message = "Audio was scanned, but no clean spoken words remained after filtering.",
+                    message = "No clean English words were detected.",
                     speechIntervalsMs = extracted.speechIntervalsMs
                 )
             }
 
-            val lastLang = finalSegments.lastOrNull()?.detectedLanguage ?: "en"
             onProgress(CaptionAsrProgress.Running(1f, "Generated ${finalSegments.size} caption segment(s)."))
             val label = usedBackendLabel ?: "Android SpeechRecognizer"
-            val note = buildString {
-                append("Generated via $label (single session) • No symbols")
-                if (modelInfo != null && !TinyAsrNativeBridge.isNativeLibraryLoaded) {
-                    append(" • ${modelInfo.displayName} metadata validated")
-                }
-            }
             CaptionAsrProgress.Completed(
                 segments = finalSegments,
-                detectedLanguage = lastLang,
+                detectedLanguage = "en",
                 engineName = label,
-                note = note
+                note = "Generated via $label ($englishLocale) • No symbols"
             )
         } catch (_: CancellationException) {
             CaptionAsrProgress.Cancelled()
         } catch (t: Throwable) {
             CaptionAsrProgress.Failed(t.message ?: "Speech recognition failed.")
         } finally {
-            extracted?.pcmFile?.let { file ->
-                runCatching { file.delete() }
-            }
+            wavFile?.let { runCatching { it.delete() } }
+            extracted?.pcmFile?.let { runCatching { it.delete() } }
         }
+    }
+
+    /**
+     * Automatically selects the best available English locale with strict priority:
+     *   1) en-US
+     *   2) en
+     *   3) en-GB
+     *   4) Any installed en-* locale
+     * Never exposes a language picker in the UI.
+     */
+    private fun resolveBestEnglishLocale(): String {
+        val availableTags = Locale.getAvailableLocales()
+            .filter { it.language.equals("en", ignoreCase = true) }
+            .map { it.toLanguageTag() }
+            .toSet()
+
+        return when {
+            availableTags.any { it.equals("en-US", ignoreCase = true) } -> "en-US"
+            availableTags.any { it.equals("en", ignoreCase = true) } -> "en"
+            availableTags.any { it.equals("en-GB", ignoreCase = true) } -> "en-GB"
+            else -> availableTags.firstOrNull() ?: "en-US"
+        }
+    }
+
+    private fun cleanWhisperText(raw: String): String {
+        val noTags = raw.replace(nonSpeechTagRegex, " ")
+        return CaptionTextTransformer.stripSpeechSymbols(noTags, keepCombiningMarks = false)
     }
 
     private suspend fun runSingleSegmentedSession(
         pcmFile: File,
         audioDurationMs: Long,
+        languageTag: String,
         backend: SessionBackend,
         onSegmentProgress: (Int) -> Unit
     ): SessionOutcome = withContext(Dispatchers.Main) {
@@ -287,7 +380,7 @@ class CaptionAsrEngine(private val context: Context) {
             }
 
             fun flushPartialIfNeeded() {
-                val p = CaptionTextTransformer.stripSpeechSymbols(latestPartialText, keepCombiningMarks = true)
+                val p = cleanWhisperText(latestPartialText)
                 if (p.isNotEmpty() && collectedSegments.none { it.text == p }) {
                     collectedSegments += RawSegment(text = p)
                 }
@@ -330,9 +423,7 @@ class CaptionAsrEngine(private val context: Context) {
                             ?.firstOrNull()
                             ?.trim()
                             .orEmpty()
-                        if (partial.isNotEmpty()) {
-                            latestPartialText = partial
-                        }
+                        if (partial.isNotEmpty()) latestPartialText = partial
                     }
 
                     override fun onSegmentResults(segmentResults: Bundle) {
@@ -349,12 +440,7 @@ class CaptionAsrEngine(private val context: Context) {
                         if (collectedSegments.isNotEmpty()) {
                             finish(SessionOutcome.Success(collectedSegments.toList(), backend.label))
                         } else {
-                            finish(
-                                SessionOutcome.Error(
-                                    errorCode = SpeechRecognizer.ERROR_NO_MATCH,
-                                    message = "No spoken words matched in audio."
-                                )
-                            )
+                            finish(SessionOutcome.Error(SpeechRecognizer.ERROR_NO_MATCH, "No English words matched."))
                         }
                     }
 
@@ -369,12 +455,7 @@ class CaptionAsrEngine(private val context: Context) {
                         if (collectedSegments.isNotEmpty()) {
                             finish(SessionOutcome.Success(collectedSegments.toList(), backend.label))
                         } else {
-                            finish(
-                                SessionOutcome.Error(
-                                    errorCode = SpeechRecognizer.ERROR_NO_MATCH,
-                                    message = "No spoken words matched in audio."
-                                )
-                            )
+                            finish(SessionOutcome.Error(SpeechRecognizer.ERROR_NO_MATCH, "No English words matched."))
                         }
                     }
 
@@ -400,47 +481,36 @@ class CaptionAsrEngine(private val context: Context) {
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    // Fixed English default — never request missing ru-RU / uk-UA packs.
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, backend.preferOffline)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-
-                    // Single segmented streaming session — prevents ERROR_TOO_MANY_REQUESTS (#10)!
                     putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readPfd)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, CaptionAudioExtractor.TARGET_SAMPLE_RATE)
-
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                         putExtra(RecognizerIntent.EXTRA_REQUEST_WORD_TIMING, true)
                     }
                 }
 
-                // Allow generous timeout scaled to the full video length (min 18s, max 120s).
                 val timeoutMs = (audioDurationMs + 16_000L).coerceIn(18_000L, 120_000L)
                 mainHandler.postDelayed({
                     flushPartialIfNeeded()
                     if (collectedSegments.isNotEmpty()) {
                         finish(SessionOutcome.Success(collectedSegments.toList(), backend.label))
                     } else {
-                        finish(
-                            SessionOutcome.Error(
-                                errorCode = null,
-                                message = "Speech recognition timed out while processing audio."
-                            )
-                        )
+                        finish(SessionOutcome.Error(null, "Speech recognition timed out."))
                     }
                 }, timeoutMs)
 
                 recognizer?.startListening(intent)
 
-                // Stream the full raw headerless 16 kHz mono PCM through the pipe; kernel backpressure paces reading.
                 val pipeWriter = writePfd
                 if (pipeWriter != null) {
-                    writePfd = null // ownership transferred to AutoCloseOutputStream
+                    writePfd = null
                     writerJob = CoroutineScope(Dispatchers.IO).launch {
                         try {
                             ParcelFileDescriptor.AutoCloseOutputStream(pipeWriter).use { out ->
@@ -455,17 +525,12 @@ class CaptionAsrEngine(private val context: Context) {
                                 }
                             }
                         } catch (_: Throwable) {
-                            // Read side closed early or cancelled.
+                            // Pipe closed early.
                         }
                     }
                 }
             } catch (t: Throwable) {
-                finish(
-                    SessionOutcome.Error(
-                        errorCode = null,
-                        message = t.message ?: "Unable to start speech recognizer."
-                    )
-                )
+                finish(SessionOutcome.Error(null, t.message ?: "Unable to start speech recognizer."))
             }
         }
     }
@@ -476,12 +541,8 @@ class CaptionAsrEngine(private val context: Context) {
             .getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             ?.firstOrNull()
             .orEmpty()
-        val cleaned = CaptionTextTransformer.stripSpeechSymbols(rawText, keepCombiningMarks = true)
+        val cleaned = cleanWhisperText(rawText)
         if (cleaned.isEmpty()) return null
-
-        val detectedLang = bundle.getString(SpeechRecognizer.DETECTED_LANGUAGE)
-            ?.substringBefore('-')
-            ?.lowercase()
 
         val timedWords = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             runCatching {
@@ -492,10 +553,7 @@ class CaptionAsrEngine(private val context: Context) {
                 if (!parts.isNullOrEmpty()) {
                     val result = mutableListOf<CaptionWord>()
                     parts.forEachIndexed { idx, part ->
-                        val wText = CaptionTextTransformer.stripSpeechSymbols(
-                            part.formattedText ?: part.rawText,
-                            keepCombiningMarks = true
-                        )
+                        val wText = cleanWhisperText(part.formattedText ?: part.rawText)
                         if (wText.isNotEmpty()) {
                             val startMs = part.timestampMillis.coerceAtLeast(0L)
                             val nextStart = parts.getOrNull(idx + 1)?.timestampMillis
@@ -515,63 +573,49 @@ class CaptionAsrEngine(private val context: Context) {
             emptyList()
         }
 
-        return RawSegment(
-            text = cleaned,
-            words = timedWords,
-            detectedLanguage = detectedLang
-        )
+        return RawSegment(text = cleaned, words = timedWords)
     }
 
     private fun alignSegmentsToTimeline(
         rawSegments: List<RawSegment>,
         speechIntervalsMs: List<Pair<Long, Long>>,
-        totalDurationMs: Long,
-        supportedLanguages: List<String>
+        totalDurationMs: Long
     ): List<CaptionSegment> {
         val safeTotal = totalDurationMs.coerceAtLeast(500L)
 
-        // If engine returned genuine per-word timestamps, keep them directly!
         val hasEngineTimestamps = rawSegments.all { seg ->
             seg.words.isNotEmpty() && seg.words.first().startMs >= 0L && seg.words.last().endMs <= safeTotal + 2_000L
         }
         if (hasEngineTimestamps) {
             return rawSegments.mapNotNull { seg ->
-                val clean = CaptionTextTransformer.stripSpeechSymbols(seg.text, keepCombiningMarks = true)
-                if (clean.isEmpty()) return@mapNotNull null
                 val startMs = seg.words.first().startMs.coerceIn(0L, safeTotal)
                 val endMs = seg.words.last().endMs.coerceIn(startMs + 120L, safeTotal)
-                val lang = seg.detectedLanguage
-                    ?: CaptionTextTransformer.detectScriptLanguageHint(clean, supportedLanguages)
                 CaptionSegment(
-                    text = clean,
+                    text = seg.text,
                     startMs = startMs,
                     endMs = endMs,
                     words = seg.words,
                     isVisible = true,
-                    detectedLanguage = lang
+                    detectedLanguage = "en"
                 )
             }.sortedBy { it.startMs }
         }
 
-        // Exact 1:1 alignment when VAD interval count matches segment count
         if (speechIntervalsMs.size == rawSegments.size) {
             return rawSegments.mapIndexed { idx, seg ->
                 val (sMs, eMs) = speechIntervalsMs[idx]
                 val safeEnd = eMs.coerceAtLeast(sMs + 200L)
-                val lang = seg.detectedLanguage
-                    ?: CaptionTextTransformer.detectScriptLanguageHint(seg.text, supportedLanguages)
                 CaptionSegment(
                     text = seg.text,
                     startMs = sMs,
                     endMs = safeEnd,
                     words = CaptionWordTimingBuilder.distributeWords(seg.text, sMs, safeEnd),
                     isVisible = true,
-                    detectedLanguage = lang
+                    detectedLanguage = "en"
                 )
             }
         }
 
-        // Smooth proportional distribution across active speech span
         val spanStart = speechIntervalsMs.firstOrNull()?.first ?: 0L
         val spanEnd = (speechIntervalsMs.lastOrNull()?.second ?: safeTotal)
             .coerceAtLeast(spanStart + rawSegments.size * 300L)
@@ -589,15 +633,13 @@ class CaptionAsrEngine(private val context: Context) {
             val startMs = cursor
             val endMs = (cursor + dur).coerceAtMost(spanEnd.coerceAtLeast(startMs + 250L))
             cursor = endMs
-            val lang = seg.detectedLanguage
-                ?: CaptionTextTransformer.detectScriptLanguageHint(seg.text, supportedLanguages)
             CaptionSegment(
                 text = seg.text,
                 startMs = startMs,
                 endMs = endMs,
                 words = CaptionWordTimingBuilder.distributeWords(seg.text, startMs, endMs),
                 isVisible = true,
-                detectedLanguage = lang
+                detectedLanguage = "en"
             )
         }
     }
@@ -611,13 +653,13 @@ class CaptionAsrEngine(private val context: Context) {
             SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Offline English speech pack is not downloaded on this device."
             SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                 "Offline English speech pack unavailable and network failed."
-            SpeechRecognizer.ERROR_NO_MATCH -> "No spoken words matched in audio."
-            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy — try again in a moment."
+            SpeechRecognizer.ERROR_NO_MATCH -> "No English spoken words matched."
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy."
             SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED ->
-                "Speech recognition service disconnected."
+                "Speech service disconnected."
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected in audio."
             SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ->
-                "Too many speech requests (error #10) — rate limit reached."
+                "Android SpeechRecognizer rate limit reached (error #10)."
             else -> "Speech recognizer returned error #$code."
         }
     }

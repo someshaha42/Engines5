@@ -93,8 +93,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.framescope.R
-import com.example.framescope.caption.TinyAsrDependencyType
-import com.example.framescope.caption.TinyAsrModelManager
 import com.example.framescope.crop.CropExportJob
 import com.example.framescope.crop.CropExportJobStatus
 import com.example.framescope.crop.CropProjectRecord
@@ -135,7 +133,6 @@ fun CaptionToolScreen(
     var pendingDeleteProject by remember { mutableStateOf<CropProjectRecord?>(null) }
     var viewingProjectInfo by remember { mutableStateOf<CropProjectRecord?>(null) }
     var pendingReplaceModelId by remember { mutableStateOf<String?>(null) }
-    var pendingDepType by remember { mutableStateOf<TinyAsrDependencyType?>(null) }
 
     var pendingSpeechAfterPermission by remember { mutableStateOf(false) }
 
@@ -205,16 +202,6 @@ fun CaptionToolScreen(
             else viewModel.importModel(uri)
         } else {
             pendingReplaceModelId = null
-        }
-    }
-
-    val depImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        val depType = pendingDepType
-        pendingDepType = null
-        if (uri != null && depType != null) {
-            viewModel.importDependency(depType, uri)
         }
     }
 
@@ -464,24 +451,19 @@ fun CaptionToolScreen(
                                     onCancelImport = viewModel::closeImportPanelIfLoaded
                                 )
 
-                                TinyAsrModelOptionsCard(
+                                WhisperModelOptionsCard(
                                     snapshot = state.modelSnapshot,
                                     isImporting = state.isImportingModel,
                                     onImportModel = {
                                         pendingReplaceModelId = null
-                                        modelImportLauncher.launch(arrayOf("*/*"))
+                                        modelImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                                     },
                                     onReplaceModel = { id ->
                                         pendingReplaceModelId = id
-                                        modelImportLauncher.launch(arrayOf("*/*"))
+                                        modelImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                                     },
                                     onSelectModel = viewModel::selectModel,
-                                    onRemoveModel = viewModel::removeModel,
-                                    onImportDependency = { depType ->
-                                        pendingDepType = depType
-                                        depImportLauncher.launch(arrayOf("*/*"))
-                                    },
-                                    onRemoveDependency = viewModel::removeDependency
+                                    onRemoveModel = viewModel::removeModel
                                 )
 
                                 RecentProjectsSection(
@@ -728,25 +710,20 @@ fun CaptionToolScreen(
                                     onSeek = viewModel::seekVideo
                                 )
 
-                                // 1. TinyASR Model Options
-                                TinyAsrModelOptionsCard(
+                                // 1. Whisper.cpp GGML Model Options
+                                WhisperModelOptionsCard(
                                     snapshot = state.modelSnapshot,
                                     isImporting = state.isImportingModel,
                                     onImportModel = {
                                         pendingReplaceModelId = null
-                                        modelImportLauncher.launch(arrayOf("*/*"))
+                                        modelImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                                     },
                                     onReplaceModel = { id ->
                                         pendingReplaceModelId = id
-                                        modelImportLauncher.launch(arrayOf("*/*"))
+                                        modelImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                                     },
                                     onSelectModel = viewModel::selectModel,
-                                    onRemoveModel = viewModel::removeModel,
-                                    onImportDependency = { depType ->
-                                        pendingDepType = depType
-                                        depImportLauncher.launch(arrayOf("*/*"))
-                                    },
-                                    onRemoveDependency = viewModel::removeDependency
+                                    onRemoveModel = viewModel::removeModel
                                 )
 
                                 // 2. Speech Recognition Status & Diagnostics
@@ -780,12 +757,11 @@ fun CaptionToolScreen(
                                     onSelectVisibleRows = viewModel::selectVisibleRows
                                 )
 
-                                // Display, Visibility, Highlighting & Transform Controls
+                                // Display, Visibility, Highlighting & Transform Controls (white text, no background)
                                 CaptionDisplayControlsCard(
                                     config = state.config,
                                     onToggleVisible = viewModel::toggleGlobalCaptionVisibility,
                                     onToggleHighlight = viewModel::toggleWordHighlighting,
-                                    onTogglePill = viewModel::toggleBackgroundPill,
                                     onScaleChange = { nextScale ->
                                         viewModel.updateCaptionTransform(
                                             state.config.transform.offsetX,
@@ -793,9 +769,7 @@ fun CaptionToolScreen(
                                             nextScale
                                         )
                                     },
-                                    onResetTransform = viewModel::resetCaptionTransform,
-                                    onTextColor = viewModel::setTextColor,
-                                    onHighlightColor = viewModel::setHighlightColor
+                                    onResetTransform = viewModel::resetCaptionTransform
                                 )
 
                                 // 8. SRT Import & Download

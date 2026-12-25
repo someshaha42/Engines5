@@ -34,7 +34,7 @@ enum class CaptionTextOutputMode(val label: String, val shortLabel: String, val 
     LANGUAGE_AWARE_ROMANIZATION(
         "Language-aware Romanization",
         "Romanize",
-        "Phonetic Cyrillic/script transliteration to Latin"
+        "Phonetic script transliteration to Latin"
     ),
     PRESERVE_ORIGINAL(
         "Preserve Original Spoken Words",
@@ -46,16 +46,6 @@ enum class CaptionTextOutputMode(val label: String, val shortLabel: String, val 
         "Keep Latin",
         "Leave existing Latin words untouched"
     )
-}
-
-enum class TinyAsrDependencyType(
-    val displayName: String,
-    val expectedHint: String,
-    val supportedExtensions: List<String>
-) {
-    SILERO_VAD("Silero VAD", "silero_vad.onnx / .onnx.gz", listOf("onnx", "gz")),
-    TINY_LID("TinyLID", "tinylid.bin / .bin.gz", listOf("bin", "gz")),
-    TINY_PAR("TinyPar", "tinypar.tpar / .tpar.gz", listOf("tpar", "gz"))
 }
 
 @Serializable
@@ -93,6 +83,11 @@ data class CaptionTransform(
     val scale: Float = 1f
 )
 
+/**
+ * Caption display configuration.
+ * - Text color is permanently pure white (#FFFFFF).
+ * - No text background pill/box is ever rendered behind captions.
+ */
 @Serializable
 data class CaptionConfig(
     val animationStyle: CaptionAnimationStyle = CaptionAnimationStyle.STACKED,
@@ -102,36 +97,23 @@ data class CaptionConfig(
     val wordHighlighting: Boolean = true,
     val globalVisible: Boolean = true,
     val transform: CaptionTransform = CaptionTransform(),
-    val textColorArgb: Long = 0xFFFFFFFFL,
-    val highlightColorArgb: Long = 0xFFFFE042L,
-    val showBackgroundPill: Boolean = true,
     val fontSizeSp: Float = 30f
 )
 
 @Serializable
-data class TinyAsrModelInfo(
+data class WhisperModelInfo(
     val id: String,
     val displayName: String,
     val fileName: String,
     val localPath: String,
     val sizeBytes: Long,
-    val isGzipped: Boolean,
-    val tzfVersion: String,
-    val supportedLanguages: List<String>,
+    val quantization: String,
+    val modelTier: String,
+    val englishOnly: Boolean,
     val headerValid: Boolean,
     val importedAtMs: Long,
     val sha256Prefix: String,
     val notes: String = ""
-)
-
-@Serializable
-data class TinyAsrDependencyInfo(
-    val type: TinyAsrDependencyType,
-    val fileName: String,
-    val localPath: String,
-    val sizeBytes: Long,
-    val isGzipped: Boolean,
-    val importedAtMs: Long
 )
 
 @Serializable
