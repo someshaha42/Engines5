@@ -47,7 +47,8 @@ object SrtCodec {
             val textLines = lines.drop(timingIndex + 1)
                 .map { it.replace(htmlTagRegex, "").trim() }
                 .filter { it.isNotEmpty() }
-            val text = textLines.joinToString(" ").trim()
+            val rawText = textLines.joinToString(" ").trim()
+            val text = CaptionTextTransformer.stripSpeechSymbols(rawText, keepCombiningMarks = true)
             if (text.isEmpty()) continue
 
             val langHint = CaptionTextTransformer.detectScriptLanguageHint(text)

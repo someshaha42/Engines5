@@ -449,12 +449,12 @@ internal fun SpeechRecognitionCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Offline Speech Recognition",
+                    text = "Automatic Speech Recognition",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = FrameScopeColors.TextPrimary
                 )
                 Text(
-                    text = "Auto-Detect • ${detectedLanguage.uppercase()}",
+                    text = "English • ${detectedLanguage.uppercase()} • No Symbols",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = FrameScopeColors.ReadyGreen
                 )
@@ -467,7 +467,7 @@ internal fun SpeechRecognitionCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = statusText.ifBlank { "Processing audio…" },
+                        text = statusText.ifBlank { "Generating speech…" },
                         style = MaterialTheme.typography.labelMedium,
                         color = FrameScopeColors.TextPrimary,
                         modifier = Modifier.weight(1f),
@@ -518,7 +518,7 @@ internal fun SpeechRecognitionCard(
                 ) {
                     Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Extract Audio & Generate Captions", fontWeight = FontWeight.Bold)
+                    Text("Generate Speech", fontWeight = FontWeight.Bold)
                 }
             }
 

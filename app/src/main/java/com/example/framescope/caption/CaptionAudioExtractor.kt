@@ -1,19 +1,24 @@
 package com.example.framescope.caption
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 data class ExtractedSpeechAudio(
@@ -21,18 +26,23 @@ data class ExtractedSpeechAudio(
     val sampleRateHz: Int = 16_000,
     val channelCount: Int = 1,
     val durationMs: Long = 0L,
-    val speechIntervalsMs: List<Pair<Long, Long>> = emptyList()
+    val speechIntervalsMs: List<Pair<Long, Long>> = emptyList(),
+    val peakRms: Float = 0f,
+    val sourceSampleRateHz: Int = 0,
+    val sourceChannelCount: Int = 0,
+    val pcmEncoding: Int = AudioFormat.ENCODING_PCM_16BIT,
+    val appliedGain: Float = 1f
 )
 
 /**
- * Decodes an imported video's audio track to raw 16 kHz mono 16-bit signed PCM
- * (matching TinyASR / Silero VAD / Android On-Device SpeechRecognizer audio expectations)
- * and computes energy-based Voice Activity Detection (VAD) intervals at 32 ms frames.
+ * Decodes an imported video's audio track to raw headerless 16 kHz mono 16-bit signed PCM
+ * (supporting 16-bit PCM, 32-bit float PCM, and 8-bit PCM decoder outputs), applies gentle
+ * auto-gain normalization for quiet speech, and runs adaptive energy VAD at 32 ms frames.
  */
 object CaptionAudioExtractor {
 
     const val TARGET_SAMPLE_RATE = 16_000
-    private const val VAD_FRAME_SAMPLES = 512 // 32 ms @ 16 kHz (matches Silero VAD)
+    private const val VAD_FRAME_SAMPLES = 512 // 32 ms @ 16 kHz
 
     suspend fun extract16kMonoPcm(
         context: Context,
@@ -42,7 +52,8 @@ object CaptionAudioExtractor {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         val outDir = File(context.cacheDir, "caption_audio").apply { if (!exists()) mkdirs() }
-        val pcmFile = File(outDir, "speech_${System.currentTimeMillis()}.pcm")
+        val rawPcmFile = File(outDir, "speech_raw_${System.nanoTime()}.pcm")
+        var finalPcmFile = rawPcmFile
 
         try {
             onProgress(0.05f, "Opening video audio track…")
@@ -61,11 +72,15 @@ object CaptionAudioExtractor {
             }
 
             if (audioTrackIndex < 0 || inputFormat == null) {
-                return@withContext Result.failure(IllegalStateException("This video does not contain an audio track."))
+                return@withContext Result.failure(
+                    IllegalStateException("This video does not contain an audio track.")
+                )
             }
 
             extractor.selectTrack(audioTrackIndex)
-            val mime = inputFormat.getString(MediaFormat.KEY_MIME)!!
+            val mime = inputFormat.getString(MediaFormat.KEY_MIME)
+                ?: return@withContext Result.failure(IllegalStateException("Unsupported audio track format."))
+
             val totalDurationUs = if (inputFormat.containsKey(MediaFormat.KEY_DURATION)) {
                 inputFormat.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(1L)
             } else {
@@ -73,7 +88,13 @@ object CaptionAudioExtractor {
             }
 
             var srcSampleRate = inputFormat.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, TARGET_SAMPLE_RATE)
-            var srcChannels = inputFormat.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 1).coerceAtLeast(1)
+                .coerceAtLeast(4_000)
+            var srcChannels = inputFormat.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 1)
+                .coerceAtLeast(1)
+            var pcmEncoding = inputFormat.getIntegerOrDefault(
+                MediaFormat.KEY_PCM_ENCODING,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(inputFormat, null, null, 0)
@@ -82,17 +103,20 @@ object CaptionAudioExtractor {
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
+            var outputEosIdleCount = 0
 
             val outSamplesAcc = ShortArray(VAD_FRAME_SAMPLES)
             var outAccCount = 0
             val frameRmsList = ArrayList<Float>(1024)
             var totalOutputSamples = 0L
+            var peakAbsSample = 0f
 
-            // Linear resampler accumulator
-            var resamplePhase = 0.0
-            var lastMonoSample = 0f
+            // Exact fractional-phase linear resampler state
+            var resamplePos = 0.0
+            var hasPrevSample = false
+            var prevMonoSample = 0f
 
-            val pcmOut = BufferedOutputStream(FileOutputStream(pcmFile), 64 * 1024)
+            val pcmOut = BufferedOutputStream(FileOutputStream(rawPcmFile), 64 * 1024)
             val outByteBuf = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN)
 
             pcmOut.use { stream ->
@@ -119,13 +143,29 @@ object CaptionAudioExtractor {
 
                     val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
                     when {
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (inputDone) {
+                                outputEosIdleCount++
+                                if (outputEosIdleCount > 120) {
+                                    outputDone = true
+                                }
+                            }
+                        }
+
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             val outFmt = codec.outputFormat
                             srcSampleRate = outFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, srcSampleRate)
-                            srcChannels = outFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, srcChannels).coerceAtLeast(1)
+                                .coerceAtLeast(4_000)
+                            srcChannels = outFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, srcChannels)
+                                .coerceAtLeast(1)
+                            pcmEncoding = outFmt.getIntegerOrDefault(
+                                MediaFormat.KEY_PCM_ENCODING,
+                                pcmEncoding
+                            )
                         }
 
                         outIdx >= 0 -> {
+                            outputEosIdleCount = 0
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                                 outputDone = true
                             }
@@ -134,24 +174,58 @@ object CaptionAudioExtractor {
                                 if (outBuf != null) {
                                     outBuf.position(bufferInfo.offset)
                                     outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                    val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                                    val totalShorts = shortBuf.remaining()
-                                    val frames = totalShorts / srcChannels
+                                    outBuf.order(ByteOrder.LITTLE_ENDIAN)
 
                                     val step = srcSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
-                                    var frameCursor = 0
-                                    while (frameCursor < frames) {
+                                    val frameCount = when (pcmEncoding) {
+                                        AudioFormat.ENCODING_PCM_FLOAT -> outBuf.remaining() / (4 * srcChannels)
+                                        AudioFormat.ENCODING_PCM_8BIT -> outBuf.remaining() / srcChannels
+                                        else -> outBuf.remaining() / (2 * srcChannels)
+                                    }
+
+                                    val floatBuf = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                        outBuf.asFloatBuffer()
+                                    } else null
+                                    val shortBuf = if (pcmEncoding != AudioFormat.ENCODING_PCM_FLOAT &&
+                                        pcmEncoding != AudioFormat.ENCODING_PCM_8BIT
+                                    ) {
+                                        outBuf.asShortBuffer()
+                                    } else null
+
+                                    for (frameIdx in 0 until frameCount) {
                                         var sum = 0f
-                                        val base = frameCursor * srcChannels
-                                        for (c in 0 until srcChannels) {
-                                            sum += shortBuf.get(base + c).toFloat() / 32768f
+                                        val base = frameIdx * srcChannels
+                                        when (pcmEncoding) {
+                                            AudioFormat.ENCODING_PCM_FLOAT -> {
+                                                val fb = floatBuf!!
+                                                for (c in 0 until srcChannels) {
+                                                    sum += fb.get(base + c).coerceIn(-1f, 1f)
+                                                }
+                                            }
+                                            AudioFormat.ENCODING_PCM_8BIT -> {
+                                                val pos = bufferInfo.offset + base
+                                                for (c in 0 until srcChannels) {
+                                                    val u = outBuf.get(pos + c).toInt() and 0xFF
+                                                    sum += (u - 128) / 128f
+                                                }
+                                            }
+                                            else -> {
+                                                val sb = shortBuf!!
+                                                for (c in 0 until srcChannels) {
+                                                    sum += sb.get(base + c).toFloat() / 32768f
+                                                }
+                                            }
                                         }
                                         val mono = (sum / srcChannels).coerceIn(-1f, 1f)
+                                        if (!hasPrevSample) {
+                                            prevMonoSample = mono
+                                            hasPrevSample = true
+                                        }
 
-                                        resamplePhase += 1.0
-                                        while (resamplePhase >= step) {
-                                            val frac = ((resamplePhase - step) / step).coerceIn(0.0, 1.0).toFloat()
-                                            val interp = lastMonoSample + (mono - lastMonoSample) * (1f - frac)
+                                        while (resamplePos < 1.0) {
+                                            val interp = prevMonoSample + (mono - prevMonoSample) * resamplePos.toFloat()
+                                            val absVal = abs(interp)
+                                            if (absVal > peakAbsSample) peakAbsSample = absVal
                                             val pcm16 = (interp.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
 
                                             if (outByteBuf.remaining() < 2) {
@@ -166,10 +240,10 @@ object CaptionAudioExtractor {
                                                 outAccCount = 0
                                             }
                                             totalOutputSamples++
-                                            resamplePhase -= step
+                                            resamplePos += step
                                         }
-                                        lastMonoSample = mono
-                                        frameCursor++
+                                        resamplePos -= 1.0
+                                        prevMonoSample = mono
                                     }
                                 }
                             }
@@ -177,9 +251,12 @@ object CaptionAudioExtractor {
 
                             val progressFrac = (bufferInfo.presentationTimeUs.toFloat() / totalDurationUs.toFloat())
                                 .coerceIn(0f, 1f)
-                            onProgress(0.08f + progressFrac * 0.42f, "Extracting 16 kHz speech audio…")
+                            onProgress(0.08f + progressFrac * 0.36f, "Extracting 16 kHz speech audio…")
                         }
                     }
+                }
+                if (outAccCount > 0) {
+                    frameRmsList += computeRms(outSamplesAcc, outAccCount)
                 }
                 if (outByteBuf.position() > 0) {
                     stream.write(outByteBuf.array(), 0, outByteBuf.position())
@@ -187,30 +264,88 @@ object CaptionAudioExtractor {
             }
 
             if (!coroutineContext.isActive) {
-                runCatching { pcmFile.delete() }
-                return@withContext Result.failure(kotlinx.coroutines.CancellationException("Audio extraction cancelled."))
+                runCatching { rawPcmFile.delete() }
+                return@withContext Result.failure(CancellationException("Audio extraction cancelled."))
+            }
+
+            if (totalOutputSamples <= 0L || rawPcmFile.length() <= 0L) {
+                runCatching { rawPcmFile.delete() }
+                return@withContext Result.failure(
+                    IllegalStateException("Audio track decoded zero samples.")
+                )
+            }
+
+            // Gently normalize quiet speech so on-device ASR hears soft voices clearly.
+            var appliedGain = 1f
+            if (peakAbsSample in 0.01f..0.55f) {
+                val desiredGain = (0.78f / peakAbsSample).coerceIn(1f, 6f)
+                if (desiredGain > 1.25f) {
+                    onProgress(0.46f, "Normalizing speech volume…")
+                    val normFile = File(outDir, "speech_norm_${System.nanoTime()}.pcm")
+                    normalizePcm16(rawPcmFile, normFile, desiredGain)
+                    runCatching { rawPcmFile.delete() }
+                    finalPcmFile = normFile
+                    appliedGain = desiredGain
+                    for (i in frameRmsList.indices) {
+                        frameRmsList[i] = (frameRmsList[i] * desiredGain).coerceAtMost(1f)
+                    }
+                }
             }
 
             val durationMs = (totalOutputSamples * 1000L) / TARGET_SAMPLE_RATE
             val intervals = detectSpeechIntervals(frameRmsList, durationMs)
-            onProgress(0.52f, "Detected ${intervals.size} speech region(s)…")
+            val peakRms = frameRmsList.maxOrNull() ?: 0f
+            onProgress(0.50f, "Detected ${intervals.size} speech region(s)…")
 
             Result.success(
                 ExtractedSpeechAudio(
-                    pcmFile = pcmFile,
+                    pcmFile = finalPcmFile,
                     sampleRateHz = TARGET_SAMPLE_RATE,
                     channelCount = 1,
                     durationMs = durationMs,
-                    speechIntervalsMs = intervals
+                    speechIntervalsMs = intervals,
+                    peakRms = peakRms,
+                    sourceSampleRateHz = srcSampleRate,
+                    sourceChannelCount = srcChannels,
+                    pcmEncoding = pcmEncoding,
+                    appliedGain = appliedGain
                 )
             )
         } catch (t: Throwable) {
-            runCatching { pcmFile.delete() }
+            runCatching { rawPcmFile.delete() }
+            if (finalPcmFile != rawPcmFile) {
+                runCatching { finalPcmFile.delete() }
+            }
             Result.failure(t)
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { extractor.release() }
+        }
+    }
+
+    private fun normalizePcm16(src: File, dst: File, gain: Float) {
+        val inBuf = ByteArray(16 * 1024)
+        val outBuf = ByteArray(16 * 1024)
+        BufferedInputStream(FileInputStream(src), 32 * 1024).use { input ->
+            BufferedOutputStream(FileOutputStream(dst), 32 * 1024).use { output ->
+                while (true) {
+                    val read = input.read(inBuf)
+                    if (read <= 0) break
+                    val even = read and 1.inv()
+                    var i = 0
+                    while (i < even) {
+                        val lo = inBuf[i].toInt() and 0xFF
+                        val hi = inBuf[i + 1].toInt() shl 8
+                        val sample = (hi or lo).toShort().toFloat()
+                        val scaled = (sample * gain).toInt().coerceIn(-32767, 32767)
+                        outBuf[i] = (scaled and 0xFF).toByte()
+                        outBuf[i + 1] = ((scaled ushr 8) and 0xFF).toByte()
+                        i += 2
+                    }
+                    if (even > 0) output.write(outBuf, 0, even)
+                }
+            }
         }
     }
 
@@ -225,21 +360,25 @@ object CaptionAudioExtractor {
     }
 
     /**
-     * Adaptive energy VAD (32 ms frames @ 16 kHz) producing clean speech intervals.
+     * Adaptive energy VAD (32 ms frames @ 16 kHz) using p15 noise floor and p85 speech reference
+     * so isolated loud pops do not suppress normal speech segments.
      */
     private fun detectSpeechIntervals(frameRms: List<Float>, totalDurationMs: Long): List<Pair<Long, Long>> {
         if (frameRms.isEmpty() || totalDurationMs <= 0L) return emptyList()
         val sorted = frameRms.sorted()
-        val noiseFloor = sorted[(sorted.size * 0.2f).toInt().coerceIn(0, sorted.lastIndex)]
-        val peak = sorted.last().coerceAtLeast(0.01f)
-        val onThreshold = maxOf(noiseFloor * 2.6f, peak * 0.10f, 0.012f)
-        val offThreshold = onThreshold * 0.65f
+        val noiseFloor = sorted[(sorted.size * 0.15f).toInt().coerceIn(0, sorted.lastIndex)]
+        val speechRef = sorted[(sorted.size * 0.85f).toInt().coerceIn(0, sorted.lastIndex)]
+            .coerceAtLeast(0.008f)
+        val onThreshold = maxOf(noiseFloor * 2.2f, speechRef * 0.22f, 0.0045f)
+        val offThreshold = onThreshold * 0.62f
 
         val frameMs = (VAD_FRAME_SAMPLES * 1000L) / TARGET_SAMPLE_RATE // 32 ms
-        val minSilenceFrames = 14 // ~450 ms pause closes a segment
-        val minSpeechFrames = 6   // ~192 ms minimum speech burst
+        val prePadFrames = 6     // ~192 ms pre-roll
+        val postPadFrames = 8    // ~256 ms tail
+        val minSilenceFrames = 15 // ~480 ms pause closes a segment
+        val minSpeechFrames = 5   // ~160 ms minimum speech burst
 
-        val intervals = mutableListOf<Pair<Long, Long>>()
+        val rawIntervals = mutableListOf<Pair<Long, Long>>()
         var inSpeech = false
         var speechStartFrame = 0
         var silenceRun = 0
@@ -249,16 +388,16 @@ object CaptionAudioExtractor {
             if (!inSpeech) {
                 if (rms >= onThreshold) {
                     inSpeech = true
-                    speechStartFrame = (i - 2).coerceAtLeast(0)
+                    speechStartFrame = (i - prePadFrames).coerceAtLeast(0)
                     silenceRun = 0
                 }
             } else {
                 if (rms < offThreshold) {
                     silenceRun++
                     if (silenceRun >= minSilenceFrames) {
-                        val endFrame = (i - silenceRun + 3).coerceAtLeast(speechStartFrame + 1)
+                        val endFrame = (i - silenceRun + postPadFrames).coerceAtLeast(speechStartFrame + 1)
                         if (endFrame - speechStartFrame >= minSpeechFrames) {
-                            intervals += (speechStartFrame * frameMs) to (endFrame * frameMs).coerceAtMost(totalDurationMs)
+                            rawIntervals += (speechStartFrame * frameMs) to (endFrame * frameMs).coerceAtMost(totalDurationMs)
                         }
                         inSpeech = false
                         silenceRun = 0
@@ -269,16 +408,30 @@ object CaptionAudioExtractor {
             }
         }
         if (inSpeech) {
-            val endMs = totalDurationMs
             val startMs = speechStartFrame * frameMs
-            if (endMs - startMs >= minSpeechFrames * frameMs) {
-                intervals += startMs to endMs
+            if (totalDurationMs - startMs >= minSpeechFrames * frameMs) {
+                rawIntervals += startMs to totalDurationMs
             }
         }
 
-        // Merge overly short gaps and cap ultra-long segments (~8s) for clean captions
+        // Merge intervals separated by very short pauses (< 280 ms)
+        val merged = mutableListOf<Pair<Long, Long>>()
+        for (range in rawIntervals) {
+            if (merged.isEmpty()) {
+                merged += range
+            } else {
+                val prev = merged.last()
+                if (range.first - prev.second <= 280L) {
+                    merged[merged.lastIndex] = prev.first to maxOf(prev.second, range.second)
+                } else {
+                    merged += range
+                }
+            }
+        }
+
+        // Cap long segments (~7.5s) for fast, reliable speech recognition
         val split = mutableListOf<Pair<Long, Long>>()
-        for ((s, e) in intervals) {
+        for ((s, e) in merged) {
             var cur = s
             while (e - cur > 8_500L) {
                 split += cur to (cur + 7_500L)

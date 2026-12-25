@@ -33,12 +33,45 @@ object CaptionTextTransformer {
         languageCode: String = "en"
     ): String {
         if (text.isEmpty()) return text
-        return when (mode) {
+        val converted = when (mode) {
             CaptionTextOutputMode.PRESERVE_ORIGINAL -> text
             CaptionTextOutputMode.PRESERVE_LATIN -> preserveLatinOnlyConvertForeign(text, languageCode)
             CaptionTextOutputMode.LANGUAGE_AWARE_ROMANIZATION -> romanize(text, languageCode, stripDiacritics = false)
             CaptionTextOutputMode.ENGLISH_ALPHABET -> toEnglishAlphabetAZ(text, languageCode)
         }
+        return stripSpeechSymbols(converted, keepCombiningMarks = mode != CaptionTextOutputMode.ENGLISH_ALPHABET)
+    }
+
+    /**
+     * Removes commas, full stops, quotes, dashes, and all punctuation/symbols
+     * so captions display clean spoken words only.
+     */
+    fun stripSpeechSymbols(text: String, keepCombiningMarks: Boolean = false): String {
+        if (text.isBlank()) return ""
+        val sb = StringBuilder(text.length)
+        var lastWasSpace = true
+        for (ch in text) {
+            val type = Character.getType(ch)
+            when {
+                // Drop apostrophes without splitting contractions (e.g., don't -> dont)
+                ch == '\'' || ch == '’' || ch == '‘' -> Unit
+                ch.isLetter() || ch.isDigit() -> {
+                    sb.append(ch)
+                    lastWasSpace = false
+                }
+                keepCombiningMarks && type == Character.NON_SPACING_MARK.toInt() -> {
+                    sb.append(ch)
+                }
+                else -> {
+                    // Treat whitespace, commas, periods, dashes, slashes, and symbols as word separators
+                    if (!lastWasSpace) {
+                        sb.append(' ')
+                        lastWasSpace = true
+                    }
+                }
+            }
+        }
+        return sb.toString().trim()
     }
 
     private fun toEnglishAlphabetAZ(text: String, languageCode: String): String {
@@ -49,14 +82,11 @@ object CaptionTextTransformer {
             when {
                 Character.getType(ch) == Character.NON_SPACING_MARK.toInt() -> continue
                 ch.code < 128 -> sb.append(ch)
-                ch == '’' || ch == '‘' -> sb.append('\'')
-                ch == '“' || ch == '”' -> sb.append('"')
-                ch == '–' || ch == '—' -> sb.append('-')
-                ch == '…' -> sb.append("...")
-                else -> sb.append(ch)
+                ch == '’' || ch == '‘' -> continue
+                else -> sb.append(' ')
             }
         }
-        return sb.toString()
+        return stripSpeechSymbols(sb.toString(), keepCombiningMarks = false)
     }
 
     private fun preserveLatinOnlyConvertForeign(text: String, languageCode: String): String {

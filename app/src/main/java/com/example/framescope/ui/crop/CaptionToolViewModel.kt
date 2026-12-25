@@ -18,6 +18,7 @@ import com.example.framescope.caption.CaptionProjectData
 import com.example.framescope.caption.CaptionProjectRepository
 import com.example.framescope.caption.CaptionSegment
 import com.example.framescope.caption.CaptionTextOutputMode
+import com.example.framescope.caption.CaptionTextTransformer
 import com.example.framescope.caption.CaptionTransform
 import com.example.framescope.caption.CaptionVisibleRows
 import com.example.framescope.caption.CaptionWord
@@ -133,6 +134,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
     private var recognitionJob: Job? = null
     private val exportJobCoroutines = mutableMapOf<String, Job>()
     private var pendingGestureSnapshot: CaptionEditSnapshot? = null
+    private var pendingSpeechStartAfterLoad: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -288,9 +290,20 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
 
     // ---- Media Import & Projects ----
 
-    fun importVideo(uri: Uri) {
+    fun importVideo(uri: Uri, autoStartSpeech: Boolean = true) {
+        recognitionJob?.cancel()
+        recognitionJob = null
+        pendingSpeechStartAfterLoad = false
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingMedia = true, isVideoPlaying = false) }
+            _uiState.update {
+                it.copy(
+                    isLoadingMedia = true,
+                    isVideoPlaying = false,
+                    isRecognizing = false,
+                    recognitionProgress = 0f,
+                    recognitionStatus = ""
+                )
+            }
             val inspected = CropMediaInspector.inspect(appContext, uri).getOrNull()
             if (inspected == null) {
                 _uiState.update {
@@ -349,15 +362,28 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
                     isVideoPlaying = false,
                     canUndo = false,
                     canRedo = false,
-                    message = "Video loaded (Free Original Canvas). Ready for ASR or SRT Import."
+                    message = if (autoStartSpeech) {
+                        "Video loaded — generating speech automatically…"
+                    } else {
+                        "Video loaded — checking speech permission…"
+                    }
                 )
             }
             persistCurrentCaptionData()
             refreshRecentProjects()
+
+            val shouldStartNow = autoStartSpeech || pendingSpeechStartAfterLoad
+            pendingSpeechStartAfterLoad = false
+            if (shouldStartNow) {
+                startSpeechRecognition(forceRestart = true)
+            }
         }
     }
 
     fun openProject(project: CropProjectRecord) {
+        recognitionJob?.cancel()
+        recognitionJob = null
+        pendingSpeechStartAfterLoad = false
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMedia = true, isVideoPlaying = false) }
             val localFile = project.localCopyPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
@@ -434,13 +460,17 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
 
     // ---- Offline Speech Recognition ----
 
-    fun startSpeechRecognition() {
+    fun startSpeechRecognition(forceRestart: Boolean = true) {
         val state = _uiState.value
         val media = state.media ?: run {
-            _uiState.update { it.copy(message = "Import a video first.") }
+            if (state.isLoadingMedia) {
+                pendingSpeechStartAfterLoad = true
+            } else {
+                _uiState.update { it.copy(message = "Import a video first.") }
+            }
             return
         }
-        if (state.isRecognizing) return
+        if (state.isRecognizing && !forceRestart) return
 
         recognitionJob?.cancel()
         recognitionJob = viewModelScope.launch {
@@ -448,7 +478,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
                 it.copy(
                     isRecognizing = true,
                     recognitionProgress = 0.02f,
-                    recognitionStatus = "Starting offline speech recognition…",
+                    recognitionStatus = "Starting automatic speech generation…",
                     lastEngineNote = null
                 )
             }
@@ -719,7 +749,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
     }
 
     fun addCaptionSegmentAtPlayhead(text: String) {
-        val clean = text.trim()
+        val clean = CaptionTextTransformer.stripSpeechSymbols(text, keepCombiningMarks = true)
         if (clean.isEmpty()) return
         val s = _uiState.value
         val dur = s.media?.durationMs ?: 10_000L
@@ -747,7 +777,8 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
     }
 
     fun updateSegment(segmentId: String, newText: String, newStartMs: Long, newEndMs: Long) {
-        val clean = newText.trim()
+        val clean = CaptionTextTransformer.stripSpeechSymbols(newText, keepCombiningMarks = true)
+        if (clean.isEmpty()) return
         val safeStart = newStartMs.coerceAtLeast(0L)
         val safeEnd = newEndMs.coerceAtLeast(safeStart + 120L)
         pushUndoSnapshot()
@@ -807,7 +838,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
         newStartMs: Long,
         newEndMs: Long
     ) {
-        val clean = newText.trim()
+        val clean = CaptionTextTransformer.stripSpeechSymbols(newText, keepCombiningMarks = true)
         if (clean.isEmpty()) return
         pushUndoSnapshot()
         val updated = _uiState.value.segments.map { seg ->

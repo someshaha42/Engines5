@@ -146,7 +146,8 @@ data class CaptionProjectData(
 
 object CaptionWordTimingBuilder {
     fun distributeWords(text: String, startMs: Long, endMs: Long): List<CaptionWord> {
-        val tokens = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val cleaned = CaptionTextTransformer.stripSpeechSymbols(text, keepCombiningMarks = true)
+        val tokens = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (tokens.isEmpty()) return emptyList()
         val safeStart = startMs.coerceAtLeast(0L)
         val safeEnd = endMs.coerceAtLeast(safeStart + tokens.size * 120L)
@@ -173,7 +174,8 @@ object CaptionWordTimingBuilder {
     }
 
     fun rebuildTextFromWords(words: List<CaptionWord>): String {
-        return words.joinToString(" ") { it.text.trim() }.trim()
+        val raw = words.joinToString(" ") { it.text.trim() }.trim()
+        return CaptionTextTransformer.stripSpeechSymbols(raw, keepCombiningMarks = true)
     }
 }
 

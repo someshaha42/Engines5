@@ -74,14 +74,15 @@ object CaptionCanvasRenderer {
         val rawWords = activeSegment.effectiveWords()
         if (rawWords.isEmpty()) return emptyList()
 
-        val transformedWords = rawWords.map { w ->
+        val transformedWords = rawWords.mapNotNull { w ->
             val outText = CaptionTextTransformer.transform(
                 text = w.text,
                 mode = config.textOutputMode,
                 languageCode = activeSegment.detectedLanguage
             )
-            w.copy(text = outText)
+            if (outText.isBlank()) null else w.copy(text = outText)
         }
+        if (transformedWords.isEmpty()) return emptyList()
 
         // Determine active word index synchronized to actual word timestamps
         val activeWordIndex = transformedWords.indexOfFirst { positionMs in it.startMs..it.endMs }

@@ -1,11 +1,14 @@
 package com.example.framescope.ui.crop
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,6 +47,8 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Subtitles
@@ -132,17 +137,53 @@ fun CaptionToolScreen(
     var pendingReplaceModelId by remember { mutableStateOf<String?>(null) }
     var pendingDepType by remember { mutableStateOf<TinyAsrDependencyType?>(null) }
 
+    var pendingSpeechAfterPermission by remember { mutableStateOf(false) }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        if (pendingSpeechAfterPermission) {
+            pendingSpeechAfterPermission = false
+            viewModel.startSpeechRecognition(forceRestart = true)
+        }
+    }
+
+    fun triggerSpeechWithPermission() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.startSpeechRecognition(forceRestart = true)
+        } else {
+            pendingSpeechAfterPermission = true
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun handleImportedVideoUri(uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        viewModel.importVideo(uri, autoStartSpeech = granted)
+        if (!granted) {
+            pendingSpeechAfterPermission = true
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val videoGalleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            viewModel.importVideo(uri)
+            handleImportedVideoUri(uri)
         }
     }
 
@@ -150,13 +191,7 @@ fun CaptionToolScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            viewModel.importVideo(uri)
+            handleImportedVideoUri(uri)
         }
     }
 
@@ -484,6 +519,16 @@ fun CaptionToolScreen(
 
                             val media = state.media
                             if (media != null && !state.showImportPanel) {
+                                // Prominent top-level Generate Speech action bar (immediately visible above canvas)
+                                TopGenerateSpeechBar(
+                                    isRecognizing = state.isRecognizing,
+                                    progress = state.recognitionProgress,
+                                    statusText = state.recognitionStatus,
+                                    segmentCount = state.segments.size,
+                                    onGenerateSpeech = ::triggerSpeechWithPermission,
+                                    onCancel = viewModel::cancelSpeechRecognition
+                                )
+
                                 // Interactive Free-Aspect Workspace Canvas (touch drag + pinch zoom!)
                                 // NO Canvas aspect ratio selector panel!
                                 Box(
@@ -704,14 +749,14 @@ fun CaptionToolScreen(
                                     onRemoveDependency = viewModel::removeDependency
                                 )
 
-                                // 2. Offline Speech Recognition
+                                // 2. Speech Recognition Status & Diagnostics
                                 SpeechRecognitionCard(
                                     isRecognizing = state.isRecognizing,
                                     progress = state.recognitionProgress,
                                     statusText = state.recognitionStatus,
                                     engineNote = state.lastEngineNote,
                                     detectedLanguage = state.detectedLanguage,
-                                    onStart = viewModel::startSpeechRecognition,
+                                    onStart = ::triggerSpeechWithPermission,
                                     onCancel = viewModel::cancelSpeechRecognition
                                 )
 
@@ -862,6 +907,129 @@ private fun CaptionWorkspaceTopToolbar(
         )
         CaptionToolbarAction("Video", Icons.Rounded.Contrast, true, isOpacityOpen, "caption_opacity_button", onToggleOpacity)
         CaptionToolbarAction("Info", Icons.Outlined.Info, true, isInfoOpen, "caption_info_button", onToggleInfo)
+    }
+}
+
+@Composable
+private fun TopGenerateSpeechBar(
+    isRecognizing: Boolean,
+    progress: Float,
+    statusText: String,
+    segmentCount: Int,
+    onGenerateSpeech: () -> Unit,
+    onCancel: () -> Unit
+) {
+    NeumorphicGlassCard(
+        cornerRadius = 16.dp,
+        elevation = 4.dp,
+        accentBorder = if (isRecognizing) FrameScopeColors.SelectionBlue else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("caption_top_generate_speech_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (isRecognizing) {
+                val pct = (progress * 100f).toInt().coerceIn(0, 100)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = FrameScopeColors.SelectionBlue,
+                        strokeWidth = 2.2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = statusText.ifBlank { "Generating speech…" },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = FrameScopeColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            color = FrameScopeColors.SelectionBlue,
+                            trackColor = FrameScopeColors.InsetTrack,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(50))
+                        )
+                    }
+                    Text(
+                        text = "$pct%",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = FrameScopeColors.SelectionBlue
+                    )
+                    IconButton(
+                        onClick = onCancel,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("caption_top_cancel_speech_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Cancel speech generation",
+                            tint = FrameScopeColors.SpecRedText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onGenerateSpeech,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = FrameScopeColors.SelectionBlue),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("caption_top_generate_speech_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Generate Speech",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                    if (segmentCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = FrameScopeColors.ReadyGreenBg,
+                            border = BorderStroke(1.dp, FrameScopeColors.ReadyGreen.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "$segmentCount ready",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = FrameScopeColors.ReadyGreen,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
