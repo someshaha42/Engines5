@@ -20,29 +20,34 @@ object SrtCodec {
             .trim()
         if (cleaned.isEmpty()) return emptyList()
 
-        val blocks = cleaned.split(Regex("\n\\s*\n+"))
+        val blocks = cleaned.split(Regex("\n\\s*\n+")).take(5_000)
         val segments = mutableListOf<CaptionSegment>()
 
         for (block in blocks) {
+            if (block.length > 4_000) continue
             val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
             if (lines.isEmpty()) continue
 
-            val timingIndex = lines.indexOfFirst { timingRegex.containsMatchIn(it) }
+            val timingIndex = lines.indexOfFirst { it.length <= 120 && timingRegex.containsMatchIn(it) }
             if (timingIndex < 0) continue
 
             val match = timingRegex.find(lines[timingIndex]) ?: continue
-            val startMs = toMillis(
-                match.groupValues[1].toLong(),
-                match.groupValues[2].toLong(),
-                match.groupValues[3].toLong(),
-                match.groupValues[4].padEnd(3, '0').take(3).toLong()
-            )
-            val endMs = toMillis(
-                match.groupValues[5].toLong(),
-                match.groupValues[6].toLong(),
-                match.groupValues[7].toLong(),
-                match.groupValues[8].padEnd(3, '0').take(3).toLong()
-            ).coerceAtLeast(startMs + 120L)
+            val startMs = runCatching {
+                toMillis(
+                    match.groupValues[1].toLong(),
+                    match.groupValues[2].toLong(),
+                    match.groupValues[3].toLong(),
+                    match.groupValues[4].padEnd(3, '0').take(3).toLong()
+                )
+            }.getOrNull() ?: continue
+            val endMs = runCatching {
+                toMillis(
+                    match.groupValues[5].toLong(),
+                    match.groupValues[6].toLong(),
+                    match.groupValues[7].toLong(),
+                    match.groupValues[8].padEnd(3, '0').take(3).toLong()
+                )
+            }.getOrNull()?.coerceAtLeast(startMs + 120L) ?: continue
 
             val textLines = lines.drop(timingIndex + 1)
                 .map { it.replace(htmlTagRegex, "").trim() }

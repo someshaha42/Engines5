@@ -897,32 +897,144 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
 
     fun importSrtFromUri(uri: Uri) {
         viewModelScope.launch {
-            val content = withContext(Dispatchers.IO) {
-                runCatching {
-                    appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                }.getOrNull()
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val maxSrtBytes = 2 * 1024 * 1024 // 2 MB strict cap for subtitle files
+                    var displayName: String? = null
+                    var reportedSize = -1L
+
+                    runCatching {
+                        appContext.contentResolver.query(
+                            uri,
+                            arrayOf(
+                                android.provider.OpenableColumns.DISPLAY_NAME,
+                                android.provider.OpenableColumns.SIZE
+                            ),
+                            null,
+                            null,
+                            null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                                    displayName = cursor.getString(nameIdx)
+                                }
+                                val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                    reportedSize = cursor.getLong(sizeIdx)
+                                }
+                            }
+                        }
+                    }
+
+                    val safeName = displayName?.trim().orEmpty()
+                    if (safeName.isNotEmpty() && !safeName.lowercase().endsWith(".srt")) {
+                        return@withContext Result.failure<List<CaptionSegment>>(
+                            IllegalArgumentException("Please select a .srt subtitle file (not \"$safeName\").")
+                        )
+                    }
+
+                    val mimeType = runCatching { appContext.contentResolver.getType(uri) }.getOrNull()?.lowercase().orEmpty()
+                    if (mimeType.startsWith("video/") || mimeType.startsWith("image/") ||
+                        mimeType.startsWith("audio/") || mimeType.contains("zip") || mimeType.contains("pdf")
+                    ) {
+                        return@withContext Result.failure<List<CaptionSegment>>(
+                            IllegalArgumentException("Unsupported file type. Please choose a .srt subtitle file.")
+                        )
+                    }
+
+                    if (reportedSize > maxSrtBytes) {
+                        return@withContext Result.failure<List<CaptionSegment>>(
+                            IllegalArgumentException("File is too large for an SRT subtitle file (max 2 MB).")
+                        )
+                    }
+
+                    val bytes = appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxSrtBytes) {
+                                return@withContext Result.failure<List<CaptionSegment>>(
+                                    IllegalArgumentException("File exceeds 2 MB limit — not a valid SRT file.")
+                                )
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    } ?: return@withContext Result.failure<List<CaptionSegment>>(
+                        IllegalArgumentException("Unable to read selected file.")
+                    )
+
+                    if (bytes.isEmpty()) {
+                        return@withContext Result.failure<List<CaptionSegment>>(
+                            IllegalArgumentException("Selected SRT file is empty.")
+                        )
+                    }
+
+                    // Detect UTF-16 BOM or reject binary files containing null bytes.
+                    val isUtf16Le = bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()
+                    val isUtf16Be = bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()
+                    if (!isUtf16Le && !isUtf16Be) {
+                        val checkLen = minOf(bytes.size, 4096)
+                        var nullCount = 0
+                        for (i in 0 until checkLen) {
+                            if (bytes[i] == 0.toByte()) nullCount++
+                        }
+                        if (nullCount > 0) {
+                            return@withContext Result.failure<List<CaptionSegment>>(
+                                IllegalArgumentException("Selected file is binary data, not a valid .srt subtitle file.")
+                            )
+                        }
+                    }
+
+                    val charset = when {
+                        isUtf16Le -> Charsets.UTF_16LE
+                        isUtf16Be -> Charsets.UTF_16BE
+                        else -> Charsets.UTF_8
+                    }
+                    val content = String(bytes, charset)
+                    if (content.isBlank() || !content.contains("-->")) {
+                        return@withContext Result.failure<List<CaptionSegment>>(
+                            IllegalArgumentException("No valid SRT timestamps (-->) found in selected file.")
+                        )
+                    }
+
+                    val parsed = SrtCodec.parse(content)
+                    if (parsed.isEmpty()) {
+                        Result.failure(IllegalArgumentException("No valid SRT subtitles found in file."))
+                    } else {
+                        Result.success(parsed)
+                    }
+                } catch (t: Throwable) {
+                    Result.failure(IllegalArgumentException(t.message ?: "Failed to import SRT file safely."))
+                }
             }
-            if (content.isNullOrBlank()) {
-                _uiState.update { it.copy(message = "Selected SRT file is empty or unreadable.") }
-                return@launch
-            }
-            val parsed = SrtCodec.parse(content)
-            if (parsed.isEmpty()) {
-                _uiState.update { it.copy(message = "No valid SRT subtitles found in file.") }
-                return@launch
-            }
-            pushUndoSnapshot()
-            _uiState.update {
-                it.copy(
-                    segments = parsed,
-                    selectedSegmentId = parsed.first().id,
-                    seekRequestMs = parsed.first().startMs,
-                    canUndo = undoStack.isNotEmpty(),
-                    canRedo = redoStack.isNotEmpty(),
-                    message = "Imported ${parsed.size} SRT subtitle(s)."
-                )
-            }
-            persistCurrentCaptionData()
+
+            result.fold(
+                onSuccess = { parsed ->
+                    pushUndoSnapshot()
+                    _uiState.update {
+                        it.copy(
+                            segments = parsed,
+                            selectedSegmentId = parsed.first().id,
+                            seekRequestMs = parsed.first().startMs,
+                            canUndo = undoStack.isNotEmpty(),
+                            canRedo = redoStack.isNotEmpty(),
+                            message = "Imported ${parsed.size} SRT subtitle(s)."
+                        )
+                    }
+                    persistCurrentCaptionData()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(message = err.message ?: "Invalid file. Please select a .srt subtitle file.")
+                    }
+                }
+            )
         }
     }
 

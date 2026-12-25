@@ -801,7 +801,16 @@ fun CaptionToolScreen(
                                 // 8. SRT Import & Download
                                 SrtOptionsCard(
                                     segmentCount = state.segments.size,
-                                    onImportSrt = { srtImportLauncher.launch(arrayOf("*/*")) },
+                                    onImportSrt = {
+                                        srtImportLauncher.launch(
+                                            arrayOf(
+                                                "application/x-subrip",
+                                                "text/srt",
+                                                "text/plain",
+                                                "application/octet-stream"
+                                            )
+                                        )
+                                    },
                                     onDownloadSrt = {
                                         val base = (state.currentProjectTitle ?: "captions").substringBeforeLast('.')
                                         srtExportLauncher.launch("${base}.srt")

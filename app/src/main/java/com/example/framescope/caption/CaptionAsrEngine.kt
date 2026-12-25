@@ -6,11 +6,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
+import android.speech.RecognitionPart
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
@@ -25,28 +27,47 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.RandomAccessFile
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 
 /**
- * Automatic speech-to-caption recognition pipeline.
- * - Default speech-to-text language is always English ("en-US") with no user picker UI.
- * - Extracts 16 kHz mono PCM from the video via MediaCodec (supports 16-bit, float, and 8-bit PCM),
- *   normalizes quiet speech, and runs adaptive energy VAD.
- * - Uses Android SpeechRecognizer with ParcelFileDescriptor.createPipe() streaming (official API 33–36
- *   contract), partial-result recovery, file-FD fallback, and on-device -> standard recognizer fallback.
- * - Strips all punctuation/symbols (commas, periods, etc.) from recognized speech output.
- * - Never fabricates mock transcripts when no speech recognition engine is available on the device.
+ * Single-session streaming speech-to-caption engine built for Android API 33–36.
+ *
+ * Key design fixes for ERROR_TOO_MANY_REQUESTS (error #10):
+ * - Streams the ENTIRE extracted 16 kHz mono PCM audio in ONE SpeechRecognizer session
+ *   using RecognizerIntent.EXTRA_SEGMENTED_SESSION + ParcelFileDescriptor.createPipe()
+ *   (instead of firing 8–32 rapid-fire requests that trigger Android rate limiting).
+ * - Immediately stops retrying when ERROR_TOO_MANY_REQUESTS (10) is returned so the
+ *   service quota cools down instead of getting extended.
+ * - Uses fixed English ("en-US") default with no language-picker UI.
+ * - Extracts genuine word-level timestamps from RecognitionPart when provided by the engine.
+ * - Strips all commas, periods, and punctuation/symbols from recognized speech output.
  */
 class CaptionAsrEngine(private val context: Context) {
 
-    private enum class RecognizerBackend(val label: String) {
-        ON_DEVICE_PIPE("Android On-Device ASR"),
-        ON_DEVICE_FILE("Android On-Device ASR"),
-        SYSTEM_OFFLINE_PIPE("System SpeechRecognizer (Offline Preferred)"),
-        SYSTEM_PIPE("System SpeechRecognizer")
+    private data class RawSegment(
+        val text: String,
+        val words: List<CaptionWord> = emptyList(),
+        val detectedLanguage: String? = null
+    )
+
+    private sealed interface SessionOutcome {
+        data class Success(
+            val segments: List<RawSegment>,
+            val backendLabel: String
+        ) : SessionOutcome
+
+        data class Error(
+            val errorCode: Int?,
+            val message: String,
+            val partialSegments: List<RawSegment> = emptyList()
+        ) : SessionOutcome
+    }
+
+    private enum class SessionBackend(val label: String, val onDevice: Boolean, val preferOffline: Boolean) {
+        ON_DEVICE_SEGMENTED("Android On-Device ASR", onDevice = true, preferOffline = true),
+        SYSTEM_OFFLINE_SEGMENTED("System SpeechRecognizer (Offline)", onDevice = false, preferOffline = true),
+        SYSTEM_SEGMENTED("System SpeechRecognizer", onDevice = false, preferOffline = false)
     }
 
     suspend fun recognizeVideoSpeech(
@@ -65,21 +86,11 @@ class CaptionAsrEngine(private val context: Context) {
                 return CaptionAsrProgress.Failed(err.message ?: "Failed to extract speech audio from video.")
             }
 
-            if (!coroutineContext.isActive) {
-                return CaptionAsrProgress.Cancelled()
-            }
+            if (!coroutineContext.isActive) return CaptionAsrProgress.Cancelled()
 
-            val intervals = extracted.speechIntervalsMs.ifEmpty {
-                if (extracted.durationMs > 250L) {
-                    chunkEvenly(extracted.durationMs, maxChunkMs = 7_000L)
-                } else {
-                    emptyList()
-                }
-            }
-
-            if (intervals.isEmpty()) {
+            if (extracted.durationMs <= 200L || extracted.pcmFile.length() <= 640L) {
                 return CaptionAsrProgress.Unavailable(
-                    message = "No speech audio found in this video (${extracted.durationMs / 1000}s decoded).",
+                    message = "No speech audio found in this video.",
                     speechIntervalsMs = emptyList()
                 )
             }
@@ -95,157 +106,144 @@ class CaptionAsrEngine(private val context: Context) {
                 od to sys
             }
 
+            // Strictly ordered minimal backend list — max 1 attempt per tier to avoid error #10 rate limits!
             val backends = buildList {
-                if (onDeviceAvail) {
-                    add(RecognizerBackend.ON_DEVICE_PIPE)
-                    add(RecognizerBackend.ON_DEVICE_FILE)
-                }
+                if (onDeviceAvail) add(SessionBackend.ON_DEVICE_SEGMENTED)
                 if (systemAvail) {
-                    add(RecognizerBackend.SYSTEM_OFFLINE_PIPE)
-                    add(RecognizerBackend.SYSTEM_PIPE)
+                    add(SessionBackend.SYSTEM_OFFLINE_SEGMENTED)
+                    add(SessionBackend.SYSTEM_SEGMENTED)
                 }
             }
 
             if (backends.isEmpty()) {
                 val modelLabel = modelInfo?.displayName ?: "TinyASR"
-                val nativeNote = if (!TinyAsrNativeBridge.isNativeLibraryLoaded) {
-                    " Note: native libtinyasr.so is not bundled in this APK, and no Android SpeechRecognizer service is available on this device."
+                val extra = if (!TinyAsrNativeBridge.isNativeLibraryLoaded) {
+                    " Note: Android SpeechRecognizer service is unavailable on this device, and libtinyasr.so is not bundled in this APK."
                 } else ""
                 return CaptionAsrProgress.Unavailable(
-                    message = "Extracted ${extracted.durationMs / 1000}s audio (${intervals.size} speech region(s)) for $modelLabel.$nativeNote Import an .srt file or add captions manually.",
-                    speechIntervalsMs = intervals
+                    message = "Extracted ${extracted.durationMs / 1000}s audio for $modelLabel.$extra Import a valid .srt file or add captions manually.",
+                    speechIntervalsMs = extracted.speechIntervalsMs
                 )
             }
 
             val supportedLangs = modelInfo?.supportedLanguages?.ifEmpty { listOf("en") } ?: listOf("en")
-            val segments = mutableListOf<CaptionSegment>()
-            var lastDetectedLang = "en"
-            var usedBackend: RecognizerBackend? = null
-            var activeBackend: RecognizerBackend = backends.first()
+            var chosenSegments: List<RawSegment> = emptyList()
+            var usedBackendLabel: String? = null
             var lastErrorCode: Int? = null
             var lastErrorMsg: String? = null
 
-            for ((idx, range) in intervals.withIndex()) {
-                if (!coroutineContext.isActive) {
-                    return CaptionAsrProgress.Cancelled()
-                }
-                val (startMs, endMs) = range
-                val progress = 0.52f + ((idx.toFloat() / intervals.size.coerceAtLeast(1)) * 0.44f)
-                onProgress(
-                    CaptionAsrProgress.Running(
-                        progress = progress,
-                        status = "Generating speech ${idx + 1}/${intervals.size}…"
+            for ((idx, backend) in backends.withIndex()) {
+                if (!coroutineContext.isActive) return CaptionAsrProgress.Cancelled()
+
+                // Give the recognition service a clean cooldown before switching backends.
+                if (idx > 0) {
+                    onProgress(
+                        CaptionAsrProgress.Running(
+                            0.62f,
+                            "Retrying with ${backend.label}…"
+                        )
                     )
+                    delay(1_200L)
+                } else {
+                    onProgress(
+                        CaptionAsrProgress.Running(
+                            0.55f,
+                            "Generating speech captions (single session)…"
+                        )
+                    )
+                }
+
+                val outcome = runSingleSegmentedSession(
+                    pcmFile = extracted.pcmFile,
+                    audioDurationMs = extracted.durationMs,
+                    backend = backend,
+                    onSegmentProgress = { segCount ->
+                        val frac = (0.56f + (segCount * 0.04f)).coerceAtMost(0.94f)
+                        onProgress(
+                            CaptionAsrProgress.Running(
+                                frac,
+                                "Recognized $segCount speech segment(s)…"
+                            )
+                        )
+                    }
                 )
 
-                val chunkFile = slicePcmChunk(extracted.pcmFile, startMs, endMs)
-                try {
-                    var chunkOutcome: ChunkOutcome? = null
-
-                    // Build ordered attempt list starting from the currently working backend.
-                    val attemptOrder = buildList {
-                        add(activeBackend)
-                        for (b in backends) if (b != activeBackend) add(b)
-                    }
-
-                    for ((attemptIdx, backend) in attemptOrder.withIndex()) {
-                        if (!coroutineContext.isActive) return CaptionAsrProgress.Cancelled()
-                        val outcome = recognizeChunkWithRetry(chunkFile, backend)
-                        chunkOutcome = outcome
-
-                        when (outcome) {
-                            is ChunkOutcome.Text -> {
-                                activeBackend = backend
-                                usedBackend = backend
-                                break
-                            }
-                            is ChunkOutcome.Error -> {
-                                lastErrorCode = outcome.errorCode
-                                lastErrorMsg = outcome.message
-                                val shouldTryNextBackend = outcome.errorCode == SpeechRecognizer.ERROR_AUDIO ||
-                                    outcome.errorCode == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
-                                    outcome.errorCode == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
-                                    outcome.errorCode == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT ||
-                                    outcome.errorCode == SpeechRecognizer.ERROR_CLIENT ||
-                                    outcome.errorCode == SpeechRecognizer.ERROR_NETWORK ||
-                                    outcome.errorCode == SpeechRecognizer.ERROR_SERVER ||
-                                    (outcome.errorCode == SpeechRecognizer.ERROR_NO_MATCH && attemptIdx == 0 && chunkFile.length() > 8_000L)
-                                if (!shouldTryNextBackend) {
-                                    break
-                                }
-                            }
+                when (outcome) {
+                    is SessionOutcome.Success -> {
+                        if (outcome.segments.isNotEmpty()) {
+                            chosenSegments = outcome.segments
+                            usedBackendLabel = outcome.backendLabel
+                            break
                         }
                     }
-
-                    if (chunkOutcome is ChunkOutcome.Text) {
-                        val stripped = CaptionTextTransformer.stripSpeechSymbols(
-                            chunkOutcome.text,
-                            keepCombiningMarks = true
-                        )
-                        if (stripped.isNotEmpty()) {
-                            val lang = chunkOutcome.detectedLanguage
-                                ?: CaptionTextTransformer.detectScriptLanguageHint(stripped, supportedLangs)
-                            lastDetectedLang = lang
-                            val safeEnd = endMs.coerceAtLeast(startMs + 250L)
-                            val words = CaptionWordTimingBuilder.distributeWords(stripped, startMs, safeEnd)
-                            if (words.isNotEmpty()) {
-                                segments += CaptionSegment(
-                                    text = stripped,
-                                    startMs = startMs,
-                                    endMs = safeEnd,
-                                    words = words,
-                                    isVisible = true,
-                                    detectedLanguage = lang
-                                )
-                            }
+                    is SessionOutcome.Error -> {
+                        lastErrorCode = outcome.errorCode
+                        lastErrorMsg = outcome.message
+                        if (outcome.partialSegments.isNotEmpty()) {
+                            chosenSegments = outcome.partialSegments
+                            usedBackendLabel = backend.label
+                            break
+                        }
+                        // CRITICAL: Stop immediately on rate limit (#10) — retrying extends the cooldown!
+                        if (outcome.errorCode == SpeechRecognizer.ERROR_TOO_MANY_REQUESTS) {
+                            break
+                        }
+                        // Do not keep retrying if permission is explicitly denied.
+                        if (outcome.errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                            break
                         }
                     }
-                } finally {
-                    runCatching { chunkFile.delete() }
                 }
             }
 
-            if (segments.isEmpty()) {
-                val permissionHint = if (!hasRecordPermission &&
-                    (lastErrorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
-                        lastErrorCode == SpeechRecognizer.ERROR_AUDIO)
-                ) {
-                    " Microphone permission is required by Android SpeechRecognizer even for video audio."
-                } else ""
-                val modelHint = if (modelInfo != null && !TinyAsrNativeBridge.isNativeLibraryLoaded) {
-                    " (TinyASR native library libtinyasr.so is not bundled in this APK.)"
-                } else ""
-                val gainText = if (extracted.appliedGain > 1.25f) {
-                    " Boosted quiet audio ${"%.1f".format(extracted.appliedGain)}x."
-                } else ""
+            if (chosenSegments.isEmpty()) {
+                val hint = when {
+                    lastErrorCode == SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ->
+                        " Please wait 30–60 seconds before tapping Generate Speech again."
+                    !hasRecordPermission && (
+                        lastErrorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
+                            lastErrorCode == SpeechRecognizer.ERROR_AUDIO
+                        ) -> " Allow Microphone permission so Android SpeechRecognizer can process video audio."
+                    else -> ""
+                }
                 return CaptionAsrProgress.Unavailable(
                     message = buildString {
-                        append("Scanned ${extracted.durationMs / 1000}s audio (${intervals.size} region(s)).$gainText ")
+                        append("Scanned ${extracted.durationMs / 1000}s audio. ")
                         append(lastErrorMsg ?: "No spoken words were detected.")
-                        append(permissionHint)
-                        append(modelHint)
+                        append(hint)
                     },
-                    speechIntervalsMs = intervals
+                    speechIntervalsMs = extracted.speechIntervalsMs
                 )
             }
 
-            onProgress(CaptionAsrProgress.Running(1f, "Generated ${segments.size} caption segment(s)."))
-            val backendLabel = usedBackend?.label ?: "Android SpeechRecognizer"
-            val engineLabel = if (modelInfo != null) {
-                "${modelInfo.displayName} • $backendLabel (English)"
-            } else {
-                "$backendLabel (English Default)"
+            val finalSegments = alignSegmentsToTimeline(
+                rawSegments = chosenSegments,
+                speechIntervalsMs = extracted.speechIntervalsMs,
+                totalDurationMs = extracted.durationMs,
+                supportedLanguages = supportedLangs
+            )
+
+            if (finalSegments.isEmpty()) {
+                return CaptionAsrProgress.Unavailable(
+                    message = "Audio was scanned, but no clean spoken words remained after filtering.",
+                    speechIntervalsMs = extracted.speechIntervalsMs
+                )
+            }
+
+            val lastLang = finalSegments.lastOrNull()?.detectedLanguage ?: "en"
+            onProgress(CaptionAsrProgress.Running(1f, "Generated ${finalSegments.size} caption segment(s)."))
+            val label = usedBackendLabel ?: "Android SpeechRecognizer"
+            val note = buildString {
+                append("Generated via $label (single session) • No symbols")
+                if (modelInfo != null && !TinyAsrNativeBridge.isNativeLibraryLoaded) {
+                    append(" • ${modelInfo.displayName} metadata validated")
+                }
             }
             CaptionAsrProgress.Completed(
-                segments = segments,
-                detectedLanguage = lastDetectedLang,
-                engineName = engineLabel,
-                note = buildString {
-                    append("Generated via $backendLabel • Symbols removed")
-                    if (!TinyAsrNativeBridge.isNativeLibraryLoaded && modelInfo != null) {
-                        append(" • TinyASR ${modelInfo.tzfVersion} metadata validated")
-                    }
-                }
+                segments = finalSegments,
+                detectedLanguage = lastLang,
+                engineName = label,
+                note = note
             )
         } catch (_: CancellationException) {
             CaptionAsrProgress.Cancelled()
@@ -258,40 +256,28 @@ class CaptionAsrEngine(private val context: Context) {
         }
     }
 
-    private sealed interface ChunkOutcome {
-        data class Text(val text: String, val detectedLanguage: String?) : ChunkOutcome
-        data class Error(val errorCode: Int?, val message: String) : ChunkOutcome
-    }
-
-    private suspend fun recognizeChunkWithRetry(
-        chunkPcmFile: File,
-        backend: RecognizerBackend
-    ): ChunkOutcome {
-        val first = recognizeChunkOnce(chunkPcmFile, backend)
-        if (first is ChunkOutcome.Error && first.errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-            delay(350L)
-            return recognizeChunkOnce(chunkPcmFile, backend)
-        }
-        return first
-    }
-
-    private suspend fun recognizeChunkOnce(
-        chunkPcmFile: File,
-        backend: RecognizerBackend
-    ): ChunkOutcome = withContext(Dispatchers.Main) {
+    private suspend fun runSingleSegmentedSession(
+        pcmFile: File,
+        audioDurationMs: Long,
+        backend: SessionBackend,
+        onSegmentProgress: (Int) -> Unit
+    ): SessionOutcome = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { cont ->
             var recognizer: SpeechRecognizer? = null
             var readPfd: ParcelFileDescriptor? = null
             var writePfd: ParcelFileDescriptor? = null
             var writerJob: Job? = null
             var finished = false
-            var bestPartial = ""
+
+            val collectedSegments = mutableListOf<RawSegment>()
+            var latestPartialText = ""
             val mainHandler = Handler(Looper.getMainLooper())
 
             fun cleanup() {
                 mainHandler.removeCallbacksAndMessages(null)
                 writerJob?.cancel()
                 writerJob = null
+                runCatching { recognizer?.cancel() }
                 runCatching { recognizer?.destroy() }
                 recognizer = null
                 runCatching { writePfd?.close() }
@@ -300,7 +286,15 @@ class CaptionAsrEngine(private val context: Context) {
                 readPfd = null
             }
 
-            fun finish(outcome: ChunkOutcome) {
+            fun flushPartialIfNeeded() {
+                val p = CaptionTextTransformer.stripSpeechSymbols(latestPartialText, keepCombiningMarks = true)
+                if (p.isNotEmpty() && collectedSegments.none { it.text == p }) {
+                    collectedSegments += RawSegment(text = p)
+                }
+                latestPartialText = ""
+            }
+
+            fun finish(outcome: SessionOutcome) {
                 if (finished) return
                 finished = true
                 cleanup()
@@ -312,20 +306,14 @@ class CaptionAsrEngine(private val context: Context) {
             }
 
             try {
-                val usePipe = backend != RecognizerBackend.ON_DEVICE_FILE
-                if (usePipe) {
-                    val pipe = ParcelFileDescriptor.createPipe()
-                    readPfd = pipe[0]
-                    writePfd = pipe[1]
-                } else {
-                    readPfd = ParcelFileDescriptor.open(chunkPcmFile, ParcelFileDescriptor.MODE_READ_ONLY)
-                }
+                val pipe = ParcelFileDescriptor.createPipe()
+                readPfd = pipe[0]
+                writePfd = pipe[1]
 
-                recognizer = when (backend) {
-                    RecognizerBackend.ON_DEVICE_PIPE,
-                    RecognizerBackend.ON_DEVICE_FILE -> SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                    RecognizerBackend.SYSTEM_OFFLINE_PIPE,
-                    RecognizerBackend.SYSTEM_PIPE -> SpeechRecognizer.createSpeechRecognizer(context)
+                recognizer = if (backend.onDevice) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                } else {
+                    SpeechRecognizer.createSpeechRecognizer(context)
                 }
 
                 recognizer?.setRecognitionListener(object : RecognitionListener {
@@ -343,136 +331,293 @@ class CaptionAsrEngine(private val context: Context) {
                             ?.trim()
                             .orEmpty()
                         if (partial.isNotEmpty()) {
-                            bestPartial = partial
+                            latestPartialText = partial
                         }
                     }
 
-                    override fun onError(error: Int) {
-                        // Recover spoken text if recognizer emitted partial results before NO_MATCH / TIMEOUT.
-                        if (bestPartial.isNotEmpty() &&
-                            (error == SpeechRecognizer.ERROR_NO_MATCH ||
-                                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-                        ) {
-                            finish(ChunkOutcome.Text(bestPartial, "en"))
+                    override fun onSegmentResults(segmentResults: Bundle) {
+                        val seg = parseBundleToSegment(segmentResults)
+                        if (seg != null) {
+                            collectedSegments += seg
+                            latestPartialText = ""
+                            onSegmentProgress(collectedSegments.size)
+                        }
+                    }
+
+                    override fun onEndOfSegmentedSession() {
+                        flushPartialIfNeeded()
+                        if (collectedSegments.isNotEmpty()) {
+                            finish(SessionOutcome.Success(collectedSegments.toList(), backend.label))
                         } else {
-                            finish(ChunkOutcome.Error(error, mapRecognizerError(error)))
+                            finish(
+                                SessionOutcome.Error(
+                                    errorCode = SpeechRecognizer.ERROR_NO_MATCH,
+                                    message = "No spoken words matched in audio."
+                                )
+                            )
                         }
                     }
 
                     override fun onResults(results: Bundle?) {
-                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val text = matches?.firstOrNull()?.trim().orEmpty().ifEmpty { bestPartial }
-                        val detected = results?.getString(SpeechRecognizer.DETECTED_LANGUAGE)
-                            ?.substringBefore('-')
-                            ?.lowercase()
-                        if (text.isNotEmpty()) {
-                            finish(ChunkOutcome.Text(text, detected))
+                        val seg = results?.let { parseBundleToSegment(it) }
+                        if (seg != null) {
+                            collectedSegments += seg
+                            latestPartialText = ""
                         } else {
-                            finish(ChunkOutcome.Error(SpeechRecognizer.ERROR_NO_MATCH, "No spoken words matched in audio."))
+                            flushPartialIfNeeded()
+                        }
+                        if (collectedSegments.isNotEmpty()) {
+                            finish(SessionOutcome.Success(collectedSegments.toList(), backend.label))
+                        } else {
+                            finish(
+                                SessionOutcome.Error(
+                                    errorCode = SpeechRecognizer.ERROR_NO_MATCH,
+                                    message = "No spoken words matched in audio."
+                                )
+                            )
+                        }
+                    }
+
+                    override fun onError(error: Int) {
+                        flushPartialIfNeeded()
+                        if (collectedSegments.isNotEmpty() &&
+                            (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                                error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED)
+                        ) {
+                            finish(SessionOutcome.Success(collectedSegments.toList(), backend.label))
+                        } else {
+                            finish(
+                                SessionOutcome.Error(
+                                    errorCode = error,
+                                    message = mapRecognizerError(error),
+                                    partialSegments = collectedSegments.toList()
+                                )
+                            )
                         }
                     }
                 })
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    // Fixed English default — never trigger missing ru-RU/uk-UA packs.
+                    // Fixed English default — never request missing ru-RU / uk-UA packs.
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
-                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, backend != RecognizerBackend.SYSTEM_PIPE)
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, backend.preferOffline)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+
+                    // Single segmented streaming session — prevents ERROR_TOO_MANY_REQUESTS (#10)!
+                    putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readPfd)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, CaptionAudioExtractor.TARGET_SAMPLE_RATE)
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        putExtra(RecognizerIntent.EXTRA_REQUEST_WORD_TIMING, true)
+                    }
                 }
 
-                // Timeout scales gently with audio chunk duration (minimum 12s, max 24s).
-                val chunkDurationMs = (chunkPcmFile.length() / 32L).coerceAtLeast(1_000L)
-                val timeoutMs = (chunkDurationMs + 10_000L).coerceIn(12_000L, 24_000L)
+                // Allow generous timeout scaled to the full video length (min 18s, max 120s).
+                val timeoutMs = (audioDurationMs + 16_000L).coerceIn(18_000L, 120_000L)
                 mainHandler.postDelayed({
-                    if (bestPartial.isNotEmpty()) {
-                        finish(ChunkOutcome.Text(bestPartial, "en"))
+                    flushPartialIfNeeded()
+                    if (collectedSegments.isNotEmpty()) {
+                        finish(SessionOutcome.Success(collectedSegments.toList(), backend.label))
                     } else {
-                        finish(ChunkOutcome.Error(null, "Speech recognizer timed out on this audio segment."))
+                        finish(
+                            SessionOutcome.Error(
+                                errorCode = null,
+                                message = "Speech recognition timed out while processing audio."
+                            )
+                        )
                     }
                 }, timeoutMs)
 
                 recognizer?.startListening(intent)
 
-                // Start streaming raw headerless 16 kHz mono PCM into the write end of the pipe and close at EOF.
+                // Stream the full raw headerless 16 kHz mono PCM through the pipe; kernel backpressure paces reading.
                 val pipeWriter = writePfd
-                if (usePipe && pipeWriter != null) {
-                    writePfd = null // ownership moved to AutoCloseOutputStream
+                if (pipeWriter != null) {
+                    writePfd = null // ownership transferred to AutoCloseOutputStream
                     writerJob = CoroutineScope(Dispatchers.IO).launch {
                         try {
                             ParcelFileDescriptor.AutoCloseOutputStream(pipeWriter).use { out ->
-                                FileInputStream(chunkPcmFile).use { input ->
+                                FileInputStream(pcmFile).use { input ->
                                     val buf = ByteArray(4096)
                                     while (isActive) {
                                         val read = input.read(buf)
                                         if (read <= 0) break
                                         out.write(buf, 0, read)
-                                        out.flush()
                                     }
+                                    out.flush()
                                 }
                             }
                         } catch (_: Throwable) {
-                            // Recognizer closed read end early or cancelled.
+                            // Read side closed early or cancelled.
                         }
                     }
                 }
             } catch (t: Throwable) {
-                finish(ChunkOutcome.Error(null, t.message ?: "Unable to start speech recognizer."))
+                finish(
+                    SessionOutcome.Error(
+                        errorCode = null,
+                        message = t.message ?: "Unable to start speech recognizer."
+                    )
+                )
             }
         }
     }
 
-    private suspend fun slicePcmChunk(pcmFile: File, startMs: Long, endMs: Long): File =
-        withContext(Dispatchers.IO) {
-            val bytesPerMs = (CaptionAudioExtractor.TARGET_SAMPLE_RATE * 2L) / 1000L // 32 bytes/ms
-            val startByte = ((startMs.coerceAtLeast(0L) * bytesPerMs) and 1L.inv()).coerceAtMost(pcmFile.length())
-            val endByte = ((endMs.coerceAtLeast(startMs + 200L) * bytesPerMs) and 1L.inv()).coerceAtMost(pcmFile.length())
-            val out = File(pcmFile.parentFile, "chunk_${System.nanoTime()}.pcm")
+    @Suppress("DEPRECATION")
+    private fun parseBundleToSegment(bundle: Bundle): RawSegment? {
+        val rawText = bundle
+            .getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            ?.firstOrNull()
+            .orEmpty()
+        val cleaned = CaptionTextTransformer.stripSpeechSymbols(rawText, keepCombiningMarks = true)
+        if (cleaned.isEmpty()) return null
 
-            RandomAccessFile(pcmFile, "r").use { raf ->
-                FileOutputStream(out).use { fos ->
-                    raf.seek(startByte)
-                    val buf = ByteArray(16 * 1024)
-                    var remaining = (endByte - startByte).coerceAtLeast(0L)
-                    while (remaining > 0L) {
-                        val toRead = minOf(buf.size.toLong(), remaining).toInt()
-                        val read = raf.read(buf, 0, toRead)
-                        if (read <= 0) break
-                        fos.write(buf, 0, read)
-                        remaining -= read
+        val detectedLang = bundle.getString(SpeechRecognizer.DETECTED_LANGUAGE)
+            ?.substringBefore('-')
+            ?.lowercase()
+
+        val timedWords = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching {
+                val parts = bundle.getParcelableArrayList(
+                    SpeechRecognizer.RECOGNITION_PARTS,
+                    RecognitionPart::class.java
+                )
+                if (!parts.isNullOrEmpty()) {
+                    val result = mutableListOf<CaptionWord>()
+                    parts.forEachIndexed { idx, part ->
+                        val wText = CaptionTextTransformer.stripSpeechSymbols(
+                            part.formattedText ?: part.rawText,
+                            keepCombiningMarks = true
+                        )
+                        if (wText.isNotEmpty()) {
+                            val startMs = part.timestampMillis.coerceAtLeast(0L)
+                            val nextStart = parts.getOrNull(idx + 1)?.timestampMillis
+                                ?.takeIf { it > startMs }
+                                ?: (startMs + 320L)
+                            result += CaptionWord(
+                                text = wText,
+                                startMs = startMs,
+                                endMs = nextStart.coerceAtLeast(startMs + 60L)
+                            )
+                        }
                     }
-                }
-            }
-            out
+                    result.takeIf { list -> list.isNotEmpty() && list.any { it.startMs > 0L } }
+                } else null
+            }.getOrNull().orEmpty()
+        } else {
+            emptyList()
         }
 
-    private fun chunkEvenly(durationMs: Long, maxChunkMs: Long): List<Pair<Long, Long>> {
-        val list = mutableListOf<Pair<Long, Long>>()
-        var cur = 0L
-        while (cur < durationMs) {
-            val next = (cur + maxChunkMs).coerceAtMost(durationMs)
-            list += cur to next
-            cur = next
+        return RawSegment(
+            text = cleaned,
+            words = timedWords,
+            detectedLanguage = detectedLang
+        )
+    }
+
+    private fun alignSegmentsToTimeline(
+        rawSegments: List<RawSegment>,
+        speechIntervalsMs: List<Pair<Long, Long>>,
+        totalDurationMs: Long,
+        supportedLanguages: List<String>
+    ): List<CaptionSegment> {
+        val safeTotal = totalDurationMs.coerceAtLeast(500L)
+
+        // If engine returned genuine per-word timestamps, keep them directly!
+        val hasEngineTimestamps = rawSegments.all { seg ->
+            seg.words.isNotEmpty() && seg.words.first().startMs >= 0L && seg.words.last().endMs <= safeTotal + 2_000L
         }
-        return list
+        if (hasEngineTimestamps) {
+            return rawSegments.mapNotNull { seg ->
+                val clean = CaptionTextTransformer.stripSpeechSymbols(seg.text, keepCombiningMarks = true)
+                if (clean.isEmpty()) return@mapNotNull null
+                val startMs = seg.words.first().startMs.coerceIn(0L, safeTotal)
+                val endMs = seg.words.last().endMs.coerceIn(startMs + 120L, safeTotal)
+                val lang = seg.detectedLanguage
+                    ?: CaptionTextTransformer.detectScriptLanguageHint(clean, supportedLanguages)
+                CaptionSegment(
+                    text = clean,
+                    startMs = startMs,
+                    endMs = endMs,
+                    words = seg.words,
+                    isVisible = true,
+                    detectedLanguage = lang
+                )
+            }.sortedBy { it.startMs }
+        }
+
+        // Exact 1:1 alignment when VAD interval count matches segment count
+        if (speechIntervalsMs.size == rawSegments.size) {
+            return rawSegments.mapIndexed { idx, seg ->
+                val (sMs, eMs) = speechIntervalsMs[idx]
+                val safeEnd = eMs.coerceAtLeast(sMs + 200L)
+                val lang = seg.detectedLanguage
+                    ?: CaptionTextTransformer.detectScriptLanguageHint(seg.text, supportedLanguages)
+                CaptionSegment(
+                    text = seg.text,
+                    startMs = sMs,
+                    endMs = safeEnd,
+                    words = CaptionWordTimingBuilder.distributeWords(seg.text, sMs, safeEnd),
+                    isVisible = true,
+                    detectedLanguage = lang
+                )
+            }
+        }
+
+        // Smooth proportional distribution across active speech span
+        val spanStart = speechIntervalsMs.firstOrNull()?.first ?: 0L
+        val spanEnd = (speechIntervalsMs.lastOrNull()?.second ?: safeTotal)
+            .coerceAtLeast(spanStart + rawSegments.size * 300L)
+        val totalSpan = (spanEnd - spanStart).coerceAtLeast(300L)
+        val weights = rawSegments.map { it.text.split(Regex("\\s+")).size.coerceAtLeast(1).toFloat() }
+        val totalWeight = weights.sum().coerceAtLeast(1f)
+
+        var cursor = spanStart
+        return rawSegments.mapIndexed { idx, seg ->
+            val dur = if (idx == rawSegments.lastIndex) {
+                (spanEnd - cursor).coerceAtLeast(250L)
+            } else {
+                ((weights[idx] / totalWeight) * totalSpan).toLong().coerceAtLeast(250L)
+            }
+            val startMs = cursor
+            val endMs = (cursor + dur).coerceAtMost(spanEnd.coerceAtLeast(startMs + 250L))
+            cursor = endMs
+            val lang = seg.detectedLanguage
+                ?: CaptionTextTransformer.detectScriptLanguageHint(seg.text, supportedLanguages)
+            CaptionSegment(
+                text = seg.text,
+                startMs = startMs,
+                endMs = endMs,
+                words = CaptionWordTimingBuilder.distributeWords(seg.text, startMs, endMs),
+                isVisible = true,
+                detectedLanguage = lang
+            )
+        }
     }
 
     private fun mapRecognizerError(code: Int): String {
         return when (code) {
             SpeechRecognizer.ERROR_AUDIO -> "Audio input error — speech service rejected the audio stream."
-            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "English speech language is not supported by this service."
-            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Offline English speech pack is not downloaded on this device."
-            SpeechRecognizer.ERROR_NO_MATCH -> "No spoken words matched in audio."
-            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected in audio segment."
+            SpeechRecognizer.ERROR_CLIENT -> "Speech service client error."
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is needed by Android SpeechRecognizer."
-            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy."
-            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Offline speech pack unavailable (network required by fallback engine)."
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "English speech language is not supported on this device."
+            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Offline English speech pack is not downloaded on this device."
+            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                "Offline English speech pack unavailable and network failed."
+            SpeechRecognizer.ERROR_NO_MATCH -> "No spoken words matched in audio."
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy — try again in a moment."
+            SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED ->
+                "Speech recognition service disconnected."
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected in audio."
+            SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ->
+                "Too many speech requests (error #10) — rate limit reached."
             else -> "Speech recognizer returned error #$code."
         }
     }
