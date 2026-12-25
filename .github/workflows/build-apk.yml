@@ -55,12 +55,17 @@ jobs:
           --build-cache
           --parallel
           -x lintVitalRelease
+          -Pandroid.injected.signing.store.file="${{ github.workspace }}/app/release.keystore"
+          -Pandroid.injected.signing.store.password="${KEYSTORE_PASSWORD}"
+          -Pandroid.injected.signing.key.alias="${KEY_ALIAS}"
+          -Pandroid.injected.signing.key.password="${KEY_PASSWORD}"
           -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
       - name: Stage release APKs
         run: |
+          rm -rf release-artifacts
           mkdir -p release-artifacts
-          find app/build/outputs/apk/release -name "*.apk" -exec cp -v {} release-artifacts/ \;
+          find app/build/outputs/apk/release -name "*.apk" ! -name "*-unsigned.apk" -exec cp -v {} release-artifacts/ \;
           ls -lh release-artifacts/
 
       - name: Verify APK signature with apksigner
