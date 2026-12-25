@@ -16,6 +16,8 @@ import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.os.Environment
 import android.provider.MediaStore
+import com.example.framescope.greenscreen.GreenScreenConfig
+import com.example.framescope.greenscreen.GreenScreenProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -61,10 +63,12 @@ object ImageCropProcessor {
         formatOption: ImageExportFormatOption,
         pipOverlays: List<PipExportSpec> = emptyList(),
         timelinePositionMs: Long = 0L,
+        greenScreenConfig: GreenScreenConfig? = null,
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): CropExportState = withContext(Dispatchers.IO) {
         var croppedBitmap: Bitmap? = null
         var compositedBitmap: Bitmap? = null
+        var processedBitmap: Bitmap? = null
         var finalBitmap: Bitmap? = null
         var outFile: File? = null
 
@@ -91,19 +95,27 @@ object ImageCropProcessor {
                 croppedBitmap
             }
 
-            val outputSpec = resolveCompressSpec(formatOption, compositedBitmap.hasAlpha())
+            processedBitmap = if (greenScreenConfig != null) {
+                coroutineContext.ensureActive()
+                onProgress(0.58f, "Applying green screen…")
+                GreenScreenProcessor.applyGreenScreenToBitmap(compositedBitmap, greenScreenConfig)
+            } else {
+                compositedBitmap
+            }
+
+            val outputSpec = resolveCompressSpec(formatOption, processedBitmap.hasAlpha())
             outFile = CropExportsRepository(context).createImageExportFile(outputSpec.extension)
 
-            finalBitmap = if (!outputSpec.supportsAlpha && compositedBitmap.hasAlpha()) {
-                val targetColorSpace = compositedBitmap.colorSpace
+            finalBitmap = if (!outputSpec.supportsAlpha && processedBitmap.hasAlpha()) {
+                val targetColorSpace = processedBitmap.colorSpace
                     ?: android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
                 val opaque = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888, false, targetColorSpace)
                 val canvas = Canvas(opaque)
-                canvas.drawColor(Color.BLACK)
-                canvas.drawBitmap(compositedBitmap, 0f, 0f, null)
+                canvas.drawColor(if (greenScreenConfig != null) GreenScreenConfig.PURE_GREEN_ARGB else Color.BLACK)
+                canvas.drawBitmap(processedBitmap, 0f, 0f, null)
                 opaque
             } else {
-                compositedBitmap
+                processedBitmap
             }
 
             coroutineContext.ensureActive()
@@ -139,8 +151,11 @@ object ImageCropProcessor {
             runCatching { outFile?.delete() }
             CropExportState.Error(t.message ?: "Failed to crop and export image.")
         } finally {
-            if (finalBitmap != null && finalBitmap !== compositedBitmap && finalBitmap !== croppedBitmap) {
+            if (finalBitmap != null && finalBitmap !== processedBitmap && finalBitmap !== compositedBitmap && finalBitmap !== croppedBitmap) {
                 runCatching { finalBitmap.recycle() }
+            }
+            if (processedBitmap != null && processedBitmap !== compositedBitmap && processedBitmap !== croppedBitmap) {
+                runCatching { processedBitmap.recycle() }
             }
             if (compositedBitmap != null && compositedBitmap !== croppedBitmap) {
                 runCatching { compositedBitmap.recycle() }

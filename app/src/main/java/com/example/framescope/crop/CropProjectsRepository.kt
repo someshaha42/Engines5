@@ -23,7 +23,10 @@ import kotlin.math.roundToInt
 
 private val Context.cropPrefsDataStore by preferencesDataStore(name = "framescope_crop_prefs")
 
-class CropProjectsRepository(private val context: Context) {
+class CropProjectsRepository(
+    private val context: Context,
+    private val projectsFileName: String = "projects.json"
+) {
 
     private object Keys {
         val COPY_ORIGINAL_SOURCE = booleanPreferencesKey("copy_original_source")
@@ -41,7 +44,7 @@ class CropProjectsRepository(private val context: Context) {
         get() = File(projectsDir, "sources").apply { if (!exists()) mkdirs() }
 
     private val projectsFile: File
-        get() = File(projectsDir, "projects.json")
+        get() = File(projectsDir, projectsFileName)
 
     // Default is OFF (false): original gallery URI is referenced without duplicating files into app storage.
     val copyOriginalSourceFlow: Flow<Boolean> = context.cropPrefsDataStore.data.map { prefs ->
@@ -335,7 +338,7 @@ class CropProjectsRepository(private val context: Context) {
 
     private fun writeAllLocked(list: List<CropProjectRecord>) {
         runCatching {
-            val tmp = File(projectsDir, "projects.json.tmp")
+            val tmp = File(projectsDir, "${projectsFileName}.tmp")
             tmp.writeText(json.encodeToString(list))
             if (projectsFile.exists()) {
                 projectsFile.delete()

@@ -28,6 +28,9 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.MediaStore
 import android.view.Surface
+import com.example.framescope.greenscreen.GreenScreenBlendMode
+import com.example.framescope.greenscreen.GreenScreenConfig
+import com.example.framescope.greenscreen.GreenScreenProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -107,6 +110,7 @@ object VideoCropProcessor {
         mainSegments: List<TimelineSegment> = emptyList(),
         mainVolume: Float = 1f,
         pipOverlays: List<PipExportSpec> = emptyList(),
+        greenScreenConfig: GreenScreenConfig? = null,
         onProgress: (Float, String) -> Unit
     ): CropExportState = withContext(Dispatchers.IO) {
         var outFile: File? = null
@@ -193,6 +197,7 @@ object VideoCropProcessor {
             val isFullEnd = media.durationMs <= 0L || trimEndMs <= 0L || trimEndMs >= media.durationMs - 50L
             val sourceMime = videoInputFormat.getString(MediaFormat.KEY_MIME)
             if (allowLosslessPassthrough &&
+                greenScreenConfig == null &&
                 isFullCrop &&
                 isFullStart &&
                 effectiveSegments.size <= 1 &&
@@ -504,6 +509,17 @@ object VideoCropProcessor {
             val isExactUnscaledCrop = abs(activeEncoderSpec.width - expectedCropW) <= 1 &&
                 abs(activeEncoderSpec.height - expectedCropH) <= 1
 
+            val resolvedGreenScreenConfig = if (greenScreenConfig != null && greenScreenConfig.mode == GreenScreenBlendMode.DIFFERENCE) {
+                val (br, bg, bb) = GreenScreenProcessor.estimateVideoBackgroundColor(
+                    context = context,
+                    uri = media.uri,
+                    durationMs = media.durationMs
+                )
+                greenScreenConfig.clamped().copy(refR = br, refG = bg, refB = bb)
+            } else {
+                greenScreenConfig?.clamped()
+            }
+
             glContext = EglCropSurface(
                 appContext = context,
                 encoderSurface = encoderInputSurface,
@@ -511,8 +527,9 @@ object VideoCropProcessor {
                 rotationDegrees = media.rotationDegrees,
                 outputWidth = activeEncoderSpec.width,
                 outputHeight = activeEncoderSpec.height,
-                useNearestFiltering = isExactUnscaledCrop && pipOverlays.isEmpty(),
-                pipOverlays = pipOverlays
+                useNearestFiltering = greenScreenConfig == null && isExactUnscaledCrop && pipOverlays.isEmpty(),
+                pipOverlays = pipOverlays,
+                greenScreenConfig = resolvedGreenScreenConfig
             )
             glContext.makeCurrent()
 
@@ -1653,11 +1670,12 @@ object VideoCropProcessor {
         private val appContext: Context,
         encoderSurface: Surface,
         cropRect: NormalizedCropRect,
-        rotationDegrees: Int,
+        private val rotationDegrees: Int,
         private val outputWidth: Int,
         private val outputHeight: Int,
         private val useNearestFiltering: Boolean,
-        private val pipOverlays: List<PipExportSpec> = emptyList()
+        private val pipOverlays: List<PipExportSpec> = emptyList(),
+        private val greenScreenConfig: GreenScreenConfig? = null
     ) {
         private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
         private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -1668,6 +1686,15 @@ object VideoCropProcessor {
         private var aTexHandle = 0
         private var uStMatrixHandle = 0
         private var uOpacityHandle = 0
+        private var uGsModeHandle = -1
+        private var uGsThresholdHandle = -1
+        private var uGsMaskStrengthHandle = -1
+        private var uGsEdgeRefinementHandle = -1
+        private var uGsEdgeSmoothnessHandle = -1
+        private var uGsFeatherHandle = -1
+        private var uGsSpillSuppressionHandle = -1
+        private var uGsRefColorHandle = -1
+        private var uGsTexelStepHandle = -1
         private var surfaceTexture: SurfaceTexture? = null
 
         private var pip2dProgram = 0
@@ -1832,12 +1859,45 @@ object VideoCropProcessor {
             val st = surfaceTexture ?: return
             st.getTransformMatrix(stMatrix)
 
+            val gs = greenScreenConfig
+            if (gs != null) {
+                GLES20.glClearColor(0f, 1f, 0f, 1f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            }
             GLES20.glDisable(GLES20.GL_BLEND)
             GLES20.glUseProgram(program)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
             GLES20.glUniform1f(uOpacityHandle, 1f)
             GLES20.glUniformMatrix4fv(uStMatrixHandle, 1, false, stMatrix, 0)
+            if (gs != null) {
+                if (uGsModeHandle >= 0) GLES20.glUniform1i(uGsModeHandle, gs.mode.shaderId)
+                if (uGsThresholdHandle >= 0) GLES20.glUniform1f(uGsThresholdHandle, gs.threshold)
+                if (uGsMaskStrengthHandle >= 0) GLES20.glUniform1f(uGsMaskStrengthHandle, gs.maskStrength)
+                if (uGsEdgeRefinementHandle >= 0) GLES20.glUniform1f(uGsEdgeRefinementHandle, gs.edgeRefinement)
+                if (uGsEdgeSmoothnessHandle >= 0) GLES20.glUniform1f(uGsEdgeSmoothnessHandle, gs.edgeSmoothness)
+                if (uGsFeatherHandle >= 0) GLES20.glUniform1f(uGsFeatherHandle, gs.feather)
+                if (uGsSpillSuppressionHandle >= 0) GLES20.glUniform1f(uGsSpillSuppressionHandle, gs.spillSuppression)
+                if (uGsRefColorHandle >= 0) GLES20.glUniform3f(uGsRefColorHandle, gs.refR, gs.refG, gs.refB)
+                if (uGsTexelStepHandle >= 0) {
+                    val needsSpatial = gs.edgeSmoothness > 0.01f || gs.edgeRefinement > 0.01f || gs.feather > 0.05f
+                    if (needsSpatial) {
+                        val baseScale = (minOf(outputWidth, outputHeight) / 480f).coerceIn(1f, 3.5f)
+                        val radiusPx = ((gs.edgeSmoothness * 1.6f + gs.edgeRefinement * 1.0f + gs.feather * 1.1f) * baseScale)
+                            .coerceIn(1f, 5f)
+                        val normRot = ((rotationDegrees % 360) + 360) % 360
+                        val texW = if (normRot == 90 || normRot == 270) outputHeight.toFloat() else outputWidth.toFloat()
+                        val texH = if (normRot == 90 || normRot == 270) outputWidth.toFloat() else outputHeight.toFloat()
+                        GLES20.glUniform2f(
+                            uGsTexelStepHandle,
+                            radiusPx / texW.coerceAtLeast(1f),
+                            radiusPx / texH.coerceAtLeast(1f)
+                        )
+                    } else {
+                        GLES20.glUniform2f(uGsTexelStepHandle, 0f, 0f)
+                    }
+                }
+            }
 
             vertexBuffer.position(0)
             GLES20.glVertexAttribPointer(aPosHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
@@ -2157,7 +2217,10 @@ object VideoCropProcessor {
                 }
             """.trimIndent()
 
-            val fragmentSrc = """
+            val fragmentSrc = if (greenScreenConfig != null) {
+                GreenScreenProcessor.GREEN_SCREEN_FRAGMENT_SHADER
+            } else {
+                """
                 #extension GL_OES_EGL_image_external : require
                 #ifdef GL_FRAGMENT_PRECISION_HIGH
                 precision highp float;
@@ -2171,7 +2234,8 @@ object VideoCropProcessor {
                     vec4 c = texture2D(sTexture, vTextureCoord);
                     gl_FragColor = vec4(c.rgb, c.a * uOpacity);
                 }
-            """.trimIndent()
+                """.trimIndent()
+            }
 
             val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertexSrc)
             val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSrc)
@@ -2192,6 +2256,17 @@ object VideoCropProcessor {
             aTexHandle = GLES20.glGetAttribLocation(program, "aTextureCoord")
             uStMatrixHandle = GLES20.glGetUniformLocation(program, "uSTMatrix")
             uOpacityHandle = GLES20.glGetUniformLocation(program, "uOpacity")
+            if (greenScreenConfig != null) {
+                uGsModeHandle = GLES20.glGetUniformLocation(program, "uMode")
+                uGsThresholdHandle = GLES20.glGetUniformLocation(program, "uThreshold")
+                uGsMaskStrengthHandle = GLES20.glGetUniformLocation(program, "uMaskStrength")
+                uGsEdgeRefinementHandle = GLES20.glGetUniformLocation(program, "uEdgeRefinement")
+                uGsEdgeSmoothnessHandle = GLES20.glGetUniformLocation(program, "uEdgeSmoothness")
+                uGsFeatherHandle = GLES20.glGetUniformLocation(program, "uFeather")
+                uGsSpillSuppressionHandle = GLES20.glGetUniformLocation(program, "uSpillSuppression")
+                uGsRefColorHandle = GLES20.glGetUniformLocation(program, "uRefColor")
+                uGsTexelStepHandle = GLES20.glGetUniformLocation(program, "uTexelStep")
+            }
 
             GLES20.glViewport(0, 0, outputWidth, outputHeight)
             GLES20.glEnable(GLES20.GL_SCISSOR_TEST)

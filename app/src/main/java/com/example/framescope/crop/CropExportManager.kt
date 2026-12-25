@@ -1,5 +1,6 @@
 package com.example.framescope.crop
 
+import com.example.framescope.greenscreen.GreenScreenConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,13 +24,16 @@ data class CropWorkspaceExportRequest(
     val mainSegments: List<TimelineSegment> = emptyList(),
     val mainVolume: Float = 1f,
     val pipOverlays: List<PipExportSpec> = emptyList(),
-    val timelinePositionMs: Long = 0L
+    val timelinePositionMs: Long = 0L,
+    val greenScreenConfig: GreenScreenConfig? = null,
+    val projectsFileName: String = "projects.json"
 )
 
 data class CropShareExportRequest(
     val project: CropProjectRecord,
     val jobId: String = "",
-    val notificationId: Int = 0
+    val notificationId: Int = 0,
+    val projectsFileName: String = "projects.json"
 )
 
 data class CropShareExportReady(
@@ -106,7 +110,8 @@ object CropExportManager {
             hasSavedEditSnapshot = true,
             objectZoom = rec?.objectZoom ?: 1f,
             objectPanX = rec?.objectPanX ?: 0f,
-            objectPanY = rec?.objectPanY ?: 0f
+            objectPanY = rec?.objectPanY ?: 0f,
+            greenScreenConfig = request.greenScreenConfig ?: rec?.greenScreenConfig
         )
         pendingWorkspaceRequests[jobId] = request
         _jobs.update { current -> current + job }
@@ -236,7 +241,10 @@ object CropExportManager {
         }
     }
 
-    fun enqueueShareExport(project: CropProjectRecord): CropExportJob {
+    fun enqueueShareExport(
+        project: CropProjectRecord,
+        projectsFileName: String = "projects.json"
+    ): CropExportJob {
         val jobId = UUID.randomUUID().toString()
         val notificationId = nextNotificationId.getAndIncrement()
         val fallbackFormat = project.selectedFormatLabel
@@ -273,12 +281,14 @@ object CropExportManager {
             hasSavedEditSnapshot = true,
             objectZoom = project.objectZoom,
             objectPanX = project.objectPanX,
-            objectPanY = project.objectPanY
+            objectPanY = project.objectPanY,
+            greenScreenConfig = project.greenScreenConfig
         )
         pendingShareRequests[jobId] = CropShareExportRequest(
             project = project,
             jobId = jobId,
-            notificationId = notificationId
+            notificationId = notificationId,
+            projectsFileName = projectsFileName
         )
         shareTargetJobId.set(jobId)
         _jobs.update { current -> current + job }

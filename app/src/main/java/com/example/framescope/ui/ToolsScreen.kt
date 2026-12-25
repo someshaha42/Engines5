@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material3.Icon
@@ -64,7 +65,8 @@ private data class ToolEntry(
 
 @Composable
 fun ToolsScreen(
-    onOpenCropTool: () -> Unit
+    onOpenCropTool: () -> Unit,
+    onOpenGreenScreenTool: () -> Unit
 ) {
     val context = LocalContext.current
     val cropSupport by produceState(
@@ -85,6 +87,15 @@ fun ToolsScreen(
             testTag = "tool_card_crop",
             supportInfo = cropSupport,
             onClick = onOpenCropTool
+        ),
+        ToolEntry(
+            id = "green_screen_convert",
+            title = stringResource(R.string.tool_green_screen_title),
+            description = stringResource(R.string.tool_green_screen_desc),
+            icon = Icons.Rounded.AutoFixHigh,
+            testTag = "tool_card_green_screen",
+            supportInfo = cropSupport,
+            onClick = onOpenGreenScreenTool
         )
     )
 

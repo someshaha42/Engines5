@@ -174,6 +174,7 @@ class CropExportForegroundService : Service() {
                         formatOption = format,
                         pipOverlays = request.pipOverlays,
                         timelinePositionMs = request.timelinePositionMs,
+                        greenScreenConfig = request.greenScreenConfig,
                         onProgress = { progress, text ->
                             CropExportManager.updateJobProgress(jobId, progress, text)
                             maybeUpdateJobProgressNotification(jobKey = jobId)
@@ -205,10 +206,11 @@ class CropExportForegroundService : Service() {
                         targetBitrateBps = targetBps,
                         trimStartMs = request.trimStartMs,
                         trimEndMs = request.trimEndMs,
-                        allowLosslessPassthrough = true,
+                        allowLosslessPassthrough = request.greenScreenConfig == null,
                         mainSegments = request.mainSegments,
                         mainVolume = request.mainVolume,
                         pipOverlays = request.pipOverlays,
+                        greenScreenConfig = request.greenScreenConfig,
                         onProgress = { progress, text ->
                             CropExportManager.updateJobProgress(jobId, progress, text)
                             maybeUpdateJobProgressNotification(jobKey = jobId)
@@ -220,7 +222,7 @@ class CropExportForegroundService : Service() {
             when (result) {
                 is CropExportState.Success -> {
                     val now = System.currentTimeMillis()
-                    val repo = CropProjectsRepository(applicationContext)
+                    val repo = CropProjectsRepository(applicationContext, request.projectsFileName)
                     val projectId = initialJob.projectId
                     val exportedDuration = if (media.mediaType == CropMediaType.VIDEO) {
                         if (request.mainSegments.isNotEmpty()) {
@@ -263,7 +265,8 @@ class CropExportForegroundService : Service() {
                         hasSavedEditSnapshot = true,
                         objectZoom = rec?.objectZoom ?: initialJob.objectZoom,
                         objectPanX = rec?.objectPanX ?: initialJob.objectPanX,
-                        objectPanY = rec?.objectPanY ?: initialJob.objectPanY
+                        objectPanY = rec?.objectPanY ?: initialJob.objectPanY,
+                        greenScreenConfig = request.greenScreenConfig ?: rec?.greenScreenConfig
                     )
                     val updatedRecord = repo.recordCompletedExport(
                         projectId = projectId,
@@ -448,7 +451,8 @@ class CropExportForegroundService : Service() {
                 selectedImageOpt?.id?.name ?: "",
                 selectedVideoOpt?.container?.name ?: "",
                 VideoBitrateMode.ORIGINAL_PRESERVATION.name,
-                String.format(Locale.US, "%.2f", customBitrateMbps)
+                String.format(Locale.US, "%.2f", customBitrateMbps),
+                project.greenScreenConfig?.signature() ?: ""
             ).joinToString("|")
 
             CropExportManager.updateJobMetadata(
@@ -467,6 +471,7 @@ class CropExportForegroundService : Service() {
                         media = inspected,
                         cropRect = crop,
                         formatOption = format,
+                        greenScreenConfig = project.greenScreenConfig,
                         onProgress = { progress, text ->
                             CropExportManager.updateJobProgress(jobId, progress, text)
                             maybeUpdateJobProgressNotification(jobKey = jobId)
@@ -491,7 +496,8 @@ class CropExportForegroundService : Service() {
                         targetBitrateBps = targetBps,
                         trimStartMs = trimStart,
                         trimEndMs = trimEnd,
-                        allowLosslessPassthrough = true,
+                        allowLosslessPassthrough = project.greenScreenConfig == null,
+                        greenScreenConfig = project.greenScreenConfig,
                         onProgress = { progress, text ->
                             CropExportManager.updateJobProgress(jobId, progress, text)
                             maybeUpdateJobProgressNotification(jobKey = jobId)
@@ -508,7 +514,7 @@ class CropExportForegroundService : Service() {
                     } else {
                         0L
                     }
-                    val repo = CropProjectsRepository(applicationContext)
+                    val repo = CropProjectsRepository(applicationContext, request.projectsFileName)
                     val historyItem = CropExportHistoryItem(
                         jobId = jobId,
                         configSignature = configSignature,
@@ -540,7 +546,8 @@ class CropExportForegroundService : Service() {
                         hasSavedEditSnapshot = true,
                         objectZoom = project.objectZoom,
                         objectPanX = project.objectPanX,
-                        objectPanY = project.objectPanY
+                        objectPanY = project.objectPanY,
+                        greenScreenConfig = project.greenScreenConfig
                     )
                     val updatedRecord = repo.recordCompletedExport(
                         projectId = project.id,

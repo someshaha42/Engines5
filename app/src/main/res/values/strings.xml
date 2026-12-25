@@ -47,6 +47,9 @@
     <string name="tool_crop_title">Crop</string>
     <string name="tool_crop_desc">Crop images and videos with aspect ratios, zoom and bitrate controls</string>
     <string name="crop_tool_title">Crop Tool</string>
+    <string name="tool_green_screen_title">Green Screen Convert</string>
+    <string name="tool_green_screen_desc">Extract foreground objects with 5 blend modes and replace background with #00FF00</string>
+    <string name="green_screen_tool_title">Green Screen Convert</string>
     <string name="export_notification_channel_name">Media Export</string>
     <string name="export_notification_title">Exporting Media</string>
     <string name="export_notification_cancel">Cancel</string>
