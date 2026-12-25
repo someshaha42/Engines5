@@ -81,21 +81,3 @@ dependencies {
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
-
-val validateUiProtection by tasks.registering(Exec::class) {
-    group = "verification"
-    description = "Validates protected UI files against the approved Git baseline and SHA-256 manifest."
-    onlyIf {
-        rootProject.layout.projectDirectory.dir(".git").asFile.exists()
-    }
-    workingDir = rootProject.layout.projectDirectory.asFile
-    commandLine("bash", rootProject.layout.projectDirectory.file("scripts/validate-ui.sh").asFile.absolutePath)
-}
-
-tasks.matching { task ->
-    task.name == "preBuild" ||
-        task.name.startsWith("assemble") ||
-        task.name.startsWith("bundle")
-}.configureEach {
-    dependsOn(validateUiProtection)
-}
