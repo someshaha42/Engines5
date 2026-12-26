@@ -218,16 +218,21 @@ fun CaptionToolScreen(
         }
     }
 
-    val modelImportLauncher = rememberLauncherForActivityResult(
+    val modelMultiImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            captionViewModel.importModels(uris)
+        }
+    }
+
+    val modelReplaceLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            val replaceId = pendingReplaceModelId
-            pendingReplaceModelId = null
-            if (replaceId != null) captionViewModel.replaceModel(replaceId, uri)
-            else captionViewModel.importModel(uri)
-        } else {
-            pendingReplaceModelId = null
+        val replaceId = pendingReplaceModelId
+        pendingReplaceModelId = null
+        if (uri != null && replaceId != null) {
+            captionViewModel.replaceModel(replaceId, uri)
         }
     }
 
@@ -612,11 +617,11 @@ fun CaptionToolScreen(
                                     isImporting = captionState.isImportingModel,
                                     onImportModel = {
                                         pendingReplaceModelId = null
-                                        modelImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                                        modelMultiImportLauncher.launch(arrayOf("*/*"))
                                     },
                                     onReplaceModel = { id ->
                                         pendingReplaceModelId = id
-                                        modelImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                                        modelReplaceLauncher.launch(arrayOf("*/*"))
                                     },
                                     onSelectModel = captionViewModel::selectModel,
                                     onRemoveModel = captionViewModel::removeModel
@@ -1073,11 +1078,11 @@ fun CaptionToolScreen(
                                     isImporting = captionState.isImportingModel,
                                     onImportModel = {
                                         pendingReplaceModelId = null
-                                        modelImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                                        modelMultiImportLauncher.launch(arrayOf("*/*"))
                                     },
                                     onReplaceModel = { id ->
                                         pendingReplaceModelId = id
-                                        modelImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                                        modelReplaceLauncher.launch(arrayOf("*/*"))
                                     },
                                     onSelectModel = captionViewModel::selectModel,
                                     onRemoveModel = captionViewModel::removeModel

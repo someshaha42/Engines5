@@ -21,6 +21,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.ZipInputStream
 
 /**
  * Manages cached native whisper.cpp model handle so repeated transcriptions
@@ -74,6 +75,13 @@ data class WhisperModelSnapshot(
     val models: List<WhisperModelInfo> = emptyList()
 )
 
+data class WhisperBatchImportResult(
+    val imported: List<WhisperModelInfo>,
+    val skippedDuplicates: Int = 0,
+    val unsupportedCount: Int = 0,
+    val errorMessages: List<String> = emptyList()
+)
+
 /**
  * Manages user-imported whisper.cpp GGML models (.bin) such as:
  * - ggml-small.en-q8_0.bin (~264 MB, Small English Q8_0)
@@ -114,27 +122,120 @@ class WhisperModelManager(private val context: Context) {
     }
 
     suspend fun importModel(uri: Uri): Result<WhisperModelInfo> = withContext(Dispatchers.IO) {
-        runCatching {
-            val fileName = queryDisplayName(uri)?.takeIf { it.isNotBlank() } ?: "whisper-model.bin"
-            if (!peekGgmlMagic(uri)) {
-                error("Not supported — invalid Whisper GGML model format.")
-            }
-
-            val modelId = UUID.randomUUID().toString()
-            val targetFile = File(modelsDir, "$modelId.bin")
-            val shaPrefix = copyUriToFileAndHash(uri, targetFile)
-
-            val info = inspectGgmlModel(modelId, fileName, targetFile, shaPrefix)
-            if (!info.headerValid) {
-                runCatching { targetFile.delete() }
-                error("Not supported — invalid Whisper GGML model format.")
-            }
-
-            val reg = readRegistry()
-            val updated = reg.models + info
-            writeRegistry(WhisperRegistry(selectedModelId = info.id, models = updated))
-            info
+        val batch = importModels(listOf(uri))
+        val first = batch.imported.firstOrNull()
+        if (first != null) {
+            Result.success(first)
+        } else {
+            val msg = batch.errorMessages.firstOrNull()
+                ?: if (batch.skippedDuplicates > 0) "Model is already imported."
+                else "Not supported — invalid Whisper GGML model or ZIP file."
+            Result.failure(IllegalArgumentException(msg))
         }
+    }
+
+    /**
+     * Imports one or multiple selected URIs in a single batch.
+     * Supports BOTH direct Whisper GGML model files AND .zip archives (even mixed together),
+     * detected strictly by binary magic bytes (never by filename or extension).
+     */
+    suspend fun importModels(uris: List<Uri>): WhisperBatchImportResult = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) {
+            return@withContext WhisperBatchImportResult(imported = emptyList())
+        }
+        val reg = readRegistry()
+        val workingModels = reg.models.toMutableList()
+        val newlyImported = mutableListOf<WhisperModelInfo>()
+        var skippedDuplicates = 0
+        var unsupportedCount = 0
+        val errors = mutableListOf<String>()
+        var lastSelectedId = reg.selectedModelId
+
+        fun tryAddModel(info: WhisperModelInfo, file: File): Boolean {
+            if (!info.headerValid) {
+                runCatching { file.delete() }
+                return false
+            }
+            val duplicate = workingModels.firstOrNull {
+                it.sha256Prefix == info.sha256Prefix && it.sizeBytes == info.sizeBytes
+            }
+            if (duplicate != null) {
+                runCatching { file.delete() }
+                skippedDuplicates++
+                lastSelectedId = duplicate.id
+                return true
+            }
+            workingModels += info
+            newlyImported += info
+            lastSelectedId = info.id
+            return true
+        }
+
+        for (uri in uris) {
+            val displayName = queryDisplayName(uri)?.takeIf { it.isNotBlank() } ?: "whisper-model.bin"
+            when (peekInputKind(uri)) {
+                InputKind.GGML -> {
+                    val result = runCatching {
+                        val modelId = UUID.randomUUID().toString()
+                        val targetFile = File(modelsDir, "$modelId.bin")
+                        val shaPrefix = copyUriToFileAndHash(uri, targetFile)
+                        val info = inspectGgmlModel(modelId, displayName, targetFile, shaPrefix)
+                        info to targetFile
+                    }
+                    result.fold(
+                        onSuccess = { (info, file) ->
+                            if (!tryAddModel(info, file)) {
+                                unsupportedCount++
+                                errors += "Not supported: $displayName"
+                            }
+                        },
+                        onFailure = { err ->
+                            unsupportedCount++
+                            errors += err.message ?: "Not supported: $displayName"
+                        }
+                    )
+                }
+                InputKind.ZIP -> {
+                    val extractedList = runCatching { extractGgmlModelsFromZip(uri) }
+                    extractedList.fold(
+                        onSuccess = { entries ->
+                            if (entries.isEmpty()) {
+                                unsupportedCount++
+                                errors += "Not supported: $displayName (no Whisper GGML model inside ZIP)"
+                            } else {
+                                var validInside = 0
+                                for ((info, file) in entries) {
+                                    if (tryAddModel(info, file)) validInside++
+                                }
+                                if (validInside == 0) {
+                                    unsupportedCount++
+                                    errors += "Not supported: $displayName"
+                                }
+                            }
+                        },
+                        onFailure = { err ->
+                            unsupportedCount++
+                            errors += err.message ?: "Not supported: $displayName"
+                        }
+                    )
+                }
+                InputKind.UNSUPPORTED -> {
+                    unsupportedCount++
+                    errors += "Not supported: $displayName"
+                }
+            }
+        }
+
+        if (newlyImported.isNotEmpty() || skippedDuplicates > 0) {
+            writeRegistry(WhisperRegistry(selectedModelId = lastSelectedId, models = workingModels))
+        }
+
+        WhisperBatchImportResult(
+            imported = newlyImported,
+            skippedDuplicates = skippedDuplicates,
+            unsupportedCount = unsupportedCount,
+            errorMessages = errors
+        )
     }
 
     suspend fun replaceModel(targetModelId: String, uri: Uri): Result<WhisperModelInfo> = withContext(Dispatchers.IO) {
@@ -142,20 +243,33 @@ class WhisperModelManager(private val context: Context) {
             val reg = readRegistry()
             val old = reg.models.firstOrNull { it.id == targetModelId }
             val fileName = queryDisplayName(uri)?.takeIf { it.isNotBlank() } ?: "whisper-model.bin"
-            if (!peekGgmlMagic(uri)) {
-                error("Not supported — invalid Whisper GGML model format.")
+
+            val candidate: Pair<WhisperModelInfo, File> = when (peekInputKind(uri)) {
+                InputKind.GGML -> {
+                    val newId = UUID.randomUUID().toString()
+                    val targetFile = File(modelsDir, "$newId.bin")
+                    val shaPrefix = copyUriToFileAndHash(uri, targetFile)
+                    val info = inspectGgmlModel(newId, fileName, targetFile, shaPrefix)
+                    if (!info.headerValid) {
+                        runCatching { targetFile.delete() }
+                        error("Not supported — invalid Whisper GGML model format.")
+                    }
+                    info to targetFile
+                }
+                InputKind.ZIP -> {
+                    val extracted = extractGgmlModelsFromZip(uri)
+                    val first = extracted.firstOrNull()
+                        ?: error("Not supported — no Whisper GGML model found inside ZIP.")
+                    // Clean up any extra extracted files if user chose Replace (1-to-1)
+                    extracted.drop(1).forEach { (_, extraFile) -> runCatching { extraFile.delete() } }
+                    first
+                }
+                InputKind.UNSUPPORTED -> {
+                    error("Not supported — invalid Whisper GGML model or ZIP file.")
+                }
             }
 
-            val newId = UUID.randomUUID().toString()
-            val targetFile = File(modelsDir, "$newId.bin")
-            val shaPrefix = copyUriToFileAndHash(uri, targetFile)
-
-            val info = inspectGgmlModel(newId, fileName, targetFile, shaPrefix)
-            if (!info.headerValid) {
-                runCatching { targetFile.delete() }
-                error("Not supported — invalid Whisper GGML model format.")
-            }
-
+            val (info, _) = candidate
             old?.let {
                 WhisperRuntimeCache.releaseIfMatches(it.localPath)
                 runCatching { File(it.localPath).delete() }
@@ -169,6 +283,9 @@ class WhisperModelManager(private val context: Context) {
     suspend fun selectModel(modelId: String): WhisperModelSnapshot = withContext(Dispatchers.IO) {
         val reg = readRegistry()
         if (reg.models.any { it.id == modelId }) {
+            if (reg.selectedModelId != modelId) {
+                WhisperRuntimeCache.releaseAll()
+            }
             writeRegistry(reg.copy(selectedModelId = modelId))
         }
         loadSnapshot()
@@ -278,14 +395,126 @@ class WhisperModelManager(private val context: Context) {
         }
     }
 
-    private fun peekGgmlMagic(uri: Uri): Boolean {
+    private enum class InputKind {
+        GGML,
+        ZIP,
+        UNSUPPORTED
+    }
+
+    private fun isGgmlMagic(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        if (length < 4) return false
+        return ByteBuffer.wrap(bytes, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int == GGML_MAGIC_LE
+    }
+
+    private fun isZipMagic(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        if (length < 4) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+        return b0 == 0x50 && b1 == 0x4B && (
+            (b2 == 0x03 && b3 == 0x04) ||
+                (b2 == 0x05 && b3 == 0x06) ||
+                (b2 == 0x07 && b3 == 0x08)
+            )
+    }
+
+    private fun peekInputKind(uri: Uri): InputKind {
         return runCatching {
             context.contentResolver.openInputStream(uri)?.use { inp ->
                 val header = ByteArray(4)
-                val read = inp.read(header)
-                read == 4 && ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).int == GGML_MAGIC_LE
-            } ?: false
-        }.getOrDefault(false)
+                val read = readFullyUpTo(inp, header, 4)
+                when {
+                    isGgmlMagic(header, read) -> InputKind.GGML
+                    isZipMagic(header, read) -> InputKind.ZIP
+                    else -> InputKind.UNSUPPORTED
+                }
+            } ?: InputKind.UNSUPPORTED
+        }.getOrDefault(InputKind.UNSUPPORTED)
+    }
+
+    private fun readFullyUpTo(input: java.io.InputStream, buffer: ByteArray, target: Int): Int {
+        var total = 0
+        while (total < target) {
+            val n = input.read(buffer, total, target - total)
+            if (n <= 0) break
+            total += n
+        }
+        return total
+    }
+
+    private fun extractGgmlModelsFromZip(uri: Uri): List<Pair<WhisperModelInfo, File>> {
+        val extracted = mutableListOf<Pair<WhisperModelInfo, File>>()
+        val maxEntries = 100
+        val maxSingleModelBytes = 4L * 1024L * 1024L * 1024L // 4 GB safety cap
+        val input = context.contentResolver.openInputStream(uri)
+            ?: error("Cannot open selected ZIP file.")
+
+        try {
+            ZipInputStream(BufferedInputStream(input, 64 * 1024)).use { zis ->
+                var entryCount = 0
+                val header = ByteArray(4)
+                val buf = ByteArray(64 * 1024)
+                while (entryCount < maxEntries) {
+                    val entry = zis.nextEntry ?: break
+                    entryCount++
+                    if (entry.isDirectory) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    val safeName = entry.name
+                        .substringAfterLast('/')
+                        .substringAfterLast('\\')
+                        .trim()
+                        .ifBlank { "whisper-model.bin" }
+                    val read = readFullyUpTo(zis, header, 4)
+                    if (!isGgmlMagic(header, read)) {
+                        zis.closeEntry()
+                        continue
+                    }
+
+                    val modelId = UUID.randomUUID().toString()
+                    val targetFile = File(modelsDir, "$modelId.bin")
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var totalBytes = 0L
+                    try {
+                        FileOutputStream(targetFile).use { fos ->
+                            fos.write(header, 0, read)
+                            digest.update(header, 0, read)
+                            totalBytes += read
+                            while (true) {
+                                val n = zis.read(buf)
+                                if (n <= 0) break
+                                totalBytes += n
+                                if (totalBytes > maxSingleModelBytes) {
+                                    error("ZIP entry exceeds maximum allowed model size.")
+                                }
+                                fos.write(buf, 0, n)
+                                digest.update(buf, 0, n)
+                            }
+                            fos.flush()
+                        }
+                        val shaPrefix = digest.digest().joinToString("") { "%02x".format(it) }.take(12)
+                        val info = inspectGgmlModel(modelId, safeName, targetFile, shaPrefix)
+                        if (info.headerValid) {
+                            extracted += info to targetFile
+                        } else {
+                            runCatching { targetFile.delete() }
+                        }
+                    } catch (t: Throwable) {
+                        runCatching { targetFile.delete() }
+                        throw t
+                    } finally {
+                        runCatching { zis.closeEntry() }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            // Keep already-extracted valid files? Clean up on corrupt ZIP stream so state stays consistent.
+            extracted.forEach { (_, f) -> runCatching { f.delete() } }
+            throw t
+        }
+        return extracted
     }
 
     private fun copyUriToFileAndHash(uri: Uri, target: File): String {

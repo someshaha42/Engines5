@@ -199,26 +199,40 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
     // ---- Whisper GGML Model Options ----
 
     fun importModel(uri: Uri) {
+        importModels(listOf(uri))
+    }
+
+    fun importModels(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isImportingModel = true) }
-            val result = modelManager.importModel(uri)
+            val batch = modelManager.importModels(uris)
             val snap = modelManager.loadSnapshot()
+            val summary = buildString {
+                if (batch.imported.isNotEmpty()) {
+                    append("Imported ${batch.imported.size} model")
+                    if (batch.imported.size > 1) append("s")
+                }
+                if (batch.skippedDuplicates > 0) {
+                    if (isNotEmpty()) append(" • ")
+                    append("${batch.skippedDuplicates} already added")
+                }
+                if (batch.unsupportedCount > 0) {
+                    if (isNotEmpty()) append(" • ")
+                    append("${batch.unsupportedCount} not supported")
+                }
+                if (isEmpty()) {
+                    append(
+                        batch.errorMessages.firstOrNull()
+                            ?: "Not supported — invalid Whisper GGML model or ZIP file."
+                    )
+                }
+            }
             _uiState.update { current ->
-                result.fold(
-                    onSuccess = { info ->
-                        current.copy(
-                            modelSnapshot = snap,
-                            isImportingModel = false,
-                            message = "Imported ${info.displayName} (${WhisperModelManager.formatFileSize(info.sizeBytes)})."
-                        )
-                    },
-                    onFailure = { err ->
-                        current.copy(
-                            modelSnapshot = snap,
-                            isImportingModel = false,
-                            message = err.message ?: "Failed to import Whisper .bin model."
-                        )
-                    }
+                current.copy(
+                    modelSnapshot = snap,
+                    isImportingModel = false,
+                    message = summary
                 )
             }
         }

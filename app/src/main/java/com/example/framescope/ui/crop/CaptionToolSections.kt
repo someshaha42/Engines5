@@ -187,14 +187,25 @@ internal fun WhisperModelOptionsCard(
                 color = FrameScopeColors.TextPrimary
             )
 
-            if (selected != null) {
-                Text(
-                    text = selected.fileName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FrameScopeColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            // Side-by-side model tabs (no extra label): 1 model -> 1 tab, 2 -> 2 side-by-side, etc.
+            if (snapshot.models.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("caption_model_tabs_row")
+                ) {
+                    snapshot.models.forEach { m ->
+                        val isActive = m.id == selected?.id
+                        CaptionOptionChip(
+                            label = m.fileName,
+                            selected = isActive,
+                            testTag = "caption_select_model_${m.id}",
+                            onClick = { onSelectModel(m.id) }
+                        )
+                    }
+                }
             }
 
             if (isImporting) {
@@ -215,7 +226,7 @@ internal fun WhisperModelOptionsCard(
                 }
             }
 
-            // Action row: Import / Replace / Remove
+            // Action row: Single multi-select Import button / Replace / Remove
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -261,29 +272,6 @@ internal fun WhisperModelOptionsCard(
                             contentDescription = "Remove model",
                             tint = FrameScopeColors.SpecRedText,
                             modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-
-            // Multiple imported models selector
-            if (snapshot.models.size > 1) {
-                Text(
-                    text = "Select Imported Model",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = FrameScopeColors.TextSecondary
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    snapshot.models.forEach { m ->
-                        val isActive = m.id == selected?.id
-                        CaptionOptionChip(
-                            label = m.fileName,
-                            selected = isActive,
-                            testTag = "caption_select_model_${m.id}",
-                            onClick = { onSelectModel(m.id) }
                         )
                     }
                 }
