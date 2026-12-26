@@ -115,20 +115,19 @@ class WhisperModelManager(private val context: Context) {
 
     suspend fun importModel(uri: Uri): Result<WhisperModelInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val fileName = queryDisplayName(uri) ?: "ggml-model.bin"
-            val lower = fileName.lowercase(Locale.US)
-            require(lower.endsWith(".bin")) {
-                "Please select a whisper.cpp GGML .bin model file (e.g. ggml-small.en-q8_0.bin or ggml-base.en-q8_0.bin)."
+            val fileName = queryDisplayName(uri)?.takeIf { it.isNotBlank() } ?: "whisper-model.bin"
+            if (!peekGgmlMagic(uri)) {
+                error("Not supported — invalid Whisper GGML model format.")
             }
 
             val modelId = UUID.randomUUID().toString()
-            val targetFile = File(modelsDir, "${modelId}_$fileName")
+            val targetFile = File(modelsDir, "$modelId.bin")
             val shaPrefix = copyUriToFileAndHash(uri, targetFile)
 
             val info = inspectGgmlModel(modelId, fileName, targetFile, shaPrefix)
             if (!info.headerValid) {
                 runCatching { targetFile.delete() }
-                error("Selected file is not a valid whisper.cpp GGML model (missing 'ggml' header).")
+                error("Not supported — invalid Whisper GGML model format.")
             }
 
             val reg = readRegistry()
@@ -142,20 +141,19 @@ class WhisperModelManager(private val context: Context) {
         runCatching {
             val reg = readRegistry()
             val old = reg.models.firstOrNull { it.id == targetModelId }
-            val fileName = queryDisplayName(uri) ?: "ggml-model.bin"
-            val lower = fileName.lowercase(Locale.US)
-            require(lower.endsWith(".bin")) {
-                "Please select a whisper.cpp GGML .bin model file (e.g. ggml-small.en-q8_0.bin or ggml-base.en-q8_0.bin)."
+            val fileName = queryDisplayName(uri)?.takeIf { it.isNotBlank() } ?: "whisper-model.bin"
+            if (!peekGgmlMagic(uri)) {
+                error("Not supported — invalid Whisper GGML model format.")
             }
 
             val newId = UUID.randomUUID().toString()
-            val targetFile = File(modelsDir, "${newId}_$fileName")
+            val targetFile = File(modelsDir, "$newId.bin")
             val shaPrefix = copyUriToFileAndHash(uri, targetFile)
 
             val info = inspectGgmlModel(newId, fileName, targetFile, shaPrefix)
             if (!info.headerValid) {
                 runCatching { targetFile.delete() }
-                error("Selected file is not a valid whisper.cpp GGML model (missing 'ggml' header).")
+                error("Not supported — invalid Whisper GGML model format.")
             }
 
             old?.let {
@@ -278,6 +276,16 @@ class WhisperModelManager(private val context: Context) {
                 else -> "Q8_0"
             }
         }
+    }
+
+    private fun peekGgmlMagic(uri: Uri): Boolean {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { inp ->
+                val header = ByteArray(4)
+                val read = inp.read(header)
+                read == 4 && ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).int == GGML_MAGIC_LE
+            } ?: false
+        }.getOrDefault(false)
     }
 
     private fun copyUriToFileAndHash(uri: Uri, target: File): String {

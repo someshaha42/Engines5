@@ -136,6 +136,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
     private var recognitionJob: Job? = null
     private val exportJobCoroutines = mutableMapOf<String, Job>()
     private var pendingGestureSnapshot: CaptionEditSnapshot? = null
+    private var pendingParagraphEditSnapshot: CaptionEditSnapshot? = null
     private var pendingSpeechStartAfterLoad: Boolean = false
 
     init {
@@ -664,6 +665,77 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
             )
         }
         persistCurrentCaptionData()
+    }
+
+    fun beginParagraphEdit() {
+        if (pendingParagraphEditSnapshot == null) {
+            val s = _uiState.value
+            pendingParagraphEditSnapshot = CaptionEditSnapshot(s.segments, s.config)
+        }
+    }
+
+    /**
+     * Lightweight live update for direct inline BasicTextField editing.
+     * Avoids pushing an undo snapshot or writing to disk on every keystroke.
+     */
+    fun updateParagraphTextLive(newParagraphText: String) {
+        val clean = newParagraphText.trim()
+        val state = _uiState.value
+        if (pendingParagraphEditSnapshot == null) {
+            pendingParagraphEditSnapshot = CaptionEditSnapshot(state.segments, state.config)
+        }
+        if (clean.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    segments = emptyList(),
+                    selectedSegmentId = null
+                )
+            }
+            return
+        }
+        val startMs = state.segments.minOfOrNull { it.startMs } ?: 0L
+        val fallbackEnd = (state.media?.durationMs ?: 10_000L).coerceAtLeast(startMs + 1_000L)
+        val endMs = state.segments.maxOfOrNull { it.endMs }?.coerceAtLeast(startMs + 500L) ?: fallbackEnd
+        val existingId = state.segments.singleOrNull()?.id
+        val singleSeg = CaptionSegment(
+            id = existingId ?: UUID.randomUUID().toString(),
+            text = clean,
+            startMs = startMs,
+            endMs = endMs,
+            words = CaptionWordTimingBuilder.distributeWords(
+                text = clean,
+                startMs = startMs,
+                endMs = endMs,
+                stripSymbols = false,
+                rawCueSourceText = clean
+            ),
+            isVisible = true,
+            detectedLanguage = "en"
+        )
+        _uiState.update {
+            it.copy(
+                segments = listOf(singleSeg),
+                selectedSegmentId = singleSeg.id
+            )
+        }
+    }
+
+    fun commitParagraphEdit() {
+        val before = pendingParagraphEditSnapshot ?: return
+        pendingParagraphEditSnapshot = null
+        val current = _uiState.value
+        if (before.segments != current.segments) {
+            undoStack.addLast(before)
+            if (undoStack.size > 40) undoStack.removeFirst()
+            redoStack.clear()
+            _uiState.update {
+                it.copy(
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+            }
+            persistCurrentCaptionData()
+        }
     }
 
     fun setOverlayOpacity(opacity: Float) {

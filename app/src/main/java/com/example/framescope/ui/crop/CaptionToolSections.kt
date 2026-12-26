@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,9 +67,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -181,6 +187,16 @@ internal fun WhisperModelOptionsCard(
                 color = FrameScopeColors.TextPrimary
             )
 
+            if (selected != null) {
+                Text(
+                    text = selected.fileName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FrameScopeColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             if (isImporting) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -189,76 +205,12 @@ internal fun WhisperModelOptionsCard(
                     CircularProgressIndicator(
                         color = FrameScopeColors.SelectionBlue,
                         strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Importing & validating GGML .bin model…",
+                        text = "Importing…",
                         style = MaterialTheme.typography.bodySmall,
                         color = FrameScopeColors.TextSecondary
-                    )
-                }
-            }
-
-            if (selected != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = FrameScopeColors.InnerSurface,
-                    border = BorderStroke(1.dp, FrameScopeColors.ReadyGreen.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Imported",
-                                tint = FrameScopeColors.ReadyGreen,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = selected.displayName,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = FrameScopeColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = selected.quantization,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = FrameScopeColors.ReadyGreen
-                            )
-                        }
-                        Text(
-                            text = "File: ${selected.fileName} • ${WhisperModelManager.formatFileSize(selected.sizeBytes)} • SHA: ${selected.sha256Prefix}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = FrameScopeColors.TextSecondary,
-                            maxLines = 2
-                        )
-                        Text(
-                            text = selected.notes,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = FrameScopeColors.TextMuted
-                        )
-                    }
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = FrameScopeColors.InnerSurface,
-                    border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Import ggml-small.en-q8_0.bin or ggml-base.en-q8_0.bin from your device storage to run offline Whisper speech-to-caption directly on this phone.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FrameScopeColors.TextSecondary,
-                        modifier = Modifier.padding(10.dp)
                     )
                 }
             }
@@ -935,18 +887,18 @@ internal fun SrtOptionsCard(
 }
 
 /**
- * Unified Caption Segment Card — ONE continuous paragraph box.
- * - NO separate tabs/rows/dividers per caption
- * - NO line breaks or line gaps
- * - NO timestamps
- * - Inserts a space + pause emoji wherever the speaker pauses between segments
+ * Unified Caption Segment Card — ONE continuous directly-editable paragraph box.
+ * - NO pencil icon, NO + icon, NO popups/dialogs/tabs
+ * - Tapping directly anywhere in the text opens the keyboard right in place
+ * - NO line breaks, NO line gaps, NO timestamps
  */
 @Composable
 internal fun CaptionSegmentsEditorCard(
     segments: List<CaptionSegment>,
     config: CaptionConfig,
-    onAddSegment: (String) -> Unit,
-    onReplaceParagraph: (String) -> Unit
+    onBeginParagraphEdit: () -> Unit,
+    onUpdateParagraphLive: (String) -> Unit,
+    onCommitParagraphEdit: () -> Unit
 ) {
     val paragraphText = remember(segments, config.generationMode, config.wordStyle) {
         CaptionGroupingBuilder.buildContinuousParagraph(
@@ -956,61 +908,25 @@ internal fun CaptionSegmentsEditorCard(
         )
     }
 
-    var showAddDialog by remember { mutableStateOf(false) }
-    var showEditDialog by remember { mutableStateOf(false) }
-
-    if (showAddDialog) {
-        var newText by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            containerColor = FrameScopeColors.BackgroundSecondary,
-            title = { Text("Add Caption", color = FrameScopeColors.TextPrimary) },
-            text = {
-                OutlinedTextField(
-                    value = newText,
-                    onValueChange = { newText = it },
-                    label = { Text("Caption text") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (newText.isNotBlank()) onAddSegment(newText)
-                    showAddDialog = false
-                }) { Text("Add", fontWeight = FontWeight.Bold) }
-            }
+    var isFocused by remember { mutableStateOf(false) }
+    var textFieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(
+                text = paragraphText,
+                selection = TextRange(paragraphText.length)
+            )
         )
     }
 
-    if (showEditDialog) {
-        var draftText by remember(paragraphText) { mutableStateOf(paragraphText) }
-        AlertDialog(
-            onDismissRequest = { showEditDialog = false },
-            containerColor = FrameScopeColors.BackgroundSecondary,
-            title = { Text("Edit Caption Segment", color = FrameScopeColors.TextPrimary) },
-            text = {
-                OutlinedTextField(
-                    value = draftText,
-                    onValueChange = { draftText = it },
-                    label = { Text("Full caption text") },
-                    minLines = 3,
-                    maxLines = 8,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditDialog = false }) { Text("Cancel") }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onReplaceParagraph(draftText)
-                    showEditDialog = false
-                }) { Text("Save", fontWeight = FontWeight.Bold) }
-            }
-        )
+    // Sync external updates (Generate Speech, SRT import, Choose Mode, Word Style)
+    // only while the user is NOT actively typing, so cursor never jumps.
+    LaunchedEffect(paragraphText, isFocused) {
+        if (!isFocused && textFieldValue.text != paragraphText) {
+            textFieldValue = TextFieldValue(
+                text = paragraphText,
+                selection = TextRange(paragraphText.length)
+            )
+        }
     }
 
     NeumorphicGlassCard(
@@ -1024,76 +940,67 @@ internal fun CaptionSegmentsEditorCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Caption Segment",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = FrameScopeColors.TextPrimary
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (paragraphText.isNotEmpty()) {
-                        IconButton(
-                            onClick = { showEditDialog = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("caption_edit_paragraph_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Edit caption segment",
-                                tint = FrameScopeColors.SelectionBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { showAddDialog = true },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("caption_add_segment_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Add caption",
-                            tint = FrameScopeColors.SelectionBlue
-                        )
-                    }
-                }
-            }
+            Text(
+                text = "Caption Segment",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = FrameScopeColors.TextPrimary
+            )
 
-            if (paragraphText.isEmpty()) {
-                Text(
-                    text = "No captions yet. Tap Generate Speech, import an .srt file, or tap + to add text.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FrameScopeColors.TextMuted
-                )
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = FrameScopeColors.InnerSurface,
-                    border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = FrameScopeColors.InnerSurface,
+                border = BorderStroke(
+                    width = if (isFocused) 1.5.dp else 1.dp,
+                    color = if (isFocused) FrameScopeColors.SelectionBlue else FrameScopeColors.BorderSubtle
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("caption_segments_unified_card")
+            ) {
+                BasicTextField(
+                    value = textFieldValue,
+                    onValueChange = { next ->
+                        val textChanged = next.text != textFieldValue.text
+                        textFieldValue = next
+                        if (textChanged) {
+                            onUpdateParagraphLive(next.text)
+                        }
+                    },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 22.sp,
+                        color = FrameScopeColors.TextPrimary
+                    ),
+                    cursorBrush = SolidColor(FrameScopeColors.SelectionBlue),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showEditDialog = true }
-                        .testTag("caption_segments_unified_card")
-                ) {
-                    Text(
-                        text = paragraphText,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 22.sp
-                        ),
-                        color = FrameScopeColors.TextPrimary,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 11.dp)
-                    )
-                }
+                        .heightIn(min = 76.dp)
+                        .padding(horizontal = 12.dp, vertical = 11.dp)
+                        .onFocusChanged { focusState ->
+                            val nowFocused = focusState.isFocused
+                            if (nowFocused && !isFocused) {
+                                onBeginParagraphEdit()
+                            } else if (!nowFocused && isFocused) {
+                                onCommitParagraphEdit()
+                            }
+                            isFocused = nowFocused
+                        }
+                        .testTag("caption_segments_inline_input"),
+                    decorationBox = { innerTextField ->
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            if (textFieldValue.text.isEmpty()) {
+                                Text(
+                                    text = "Tap here to type or edit captions",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        lineHeight = 22.sp
+                                    ),
+                                    color = FrameScopeColors.TextMuted
+                                )
+                            }
+                            innerTextField()
+                        }
+                    }
+                )
             }
         }
     }

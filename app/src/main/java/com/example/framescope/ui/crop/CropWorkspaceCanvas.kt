@@ -136,7 +136,8 @@ fun CropWorkspaceCanvas(
     currentTimelinePositionMs: Long = 0L,
     isTimelineScrubbing: Boolean = false,
     onSelectTrack: (String) -> Unit = {},
-    onPipBoxChanged: (Float, Float, Float) -> Unit = { _, _, _ -> }
+    onPipBoxChanged: (Float, Float, Float) -> Unit = { _, _, _ -> },
+    overlayContent: (@Composable () -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val cornerHitRadiusPx = with(density) { 40.dp.toPx() }
@@ -713,6 +714,7 @@ fun CropWorkspaceCanvas(
                             onPlaybackError = onVideoPlaybackEnded
                         )
                     }
+                    overlayContent?.invoke()
                 }
 
                 // Main Crop Scrim & Corner Brackets (rendered before PIPs so active PIPs appear inside output frame)

@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -80,6 +81,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -95,6 +98,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.framescope.R
+import com.example.framescope.caption.CaptionCanvasRenderer
 import com.example.framescope.crop.CanvasAspectMode
 import com.example.framescope.crop.CropMediaType
 import com.example.framescope.crop.CropProjectRecord
@@ -123,17 +127,17 @@ private enum class ActiveFloatingCaptionSlider {
  * Caption Tool — preserves 100% of the Crop Mode UI (import panel, recent projects,
  * crop canvas, toolbar, undo/redo, opacity/volume sliders, play/pause, preview,
  * aspect ratios, timeline/format, and Crop Export button in their exact original places)
- * and stacks ALL Caption Tool options directly BELOW the Crop Export button:
+ * and stacks ALL Caption Tool options directly BELOW the Crop Export button
+ * (live animated captions render directly inside the top Crop preview canvas):
  *
- * 1. Caption Live Preview (with drag/zoom & green screen toggle)
- * 2. Whisper Model (.bin)
- * 3. Choose Mode (Text & Numbers vs Text, Numbers, Emoji & Symbol) — right above Generate Speech
- * 4. Generate Speech & Export Green Screen MP4
- * 5. Word Style (Aa aa, Aa Aa, aa aa, AA AA)
- * 6. Animation Style (6 Modes)
- * 7. Word View & Visible Rows
- * 8. SRT Subtitles
- * 9. Caption Segment (single continuous paragraph with pause emojis, zero gaps/timestamps)
+ * 1. Whisper Model (.bin)
+ * 2. Choose Mode (Text & Numbers vs Text, Numbers, Emoji & Symbol) — right above Generate Speech
+ * 3. Generate Speech & Export Green Screen MP4
+ * 4. Word Style (Aa aa, Aa Aa, aa aa, AA AA)
+ * 5. Animation Style (6 Modes)
+ * 6. Word View & Visible Rows
+ * 7. SRT Subtitles
+ * 8. Caption Segment (directly inline-editable continuous paragraph)
  */
 @Composable
 fun CaptionToolScreen(
@@ -262,6 +266,7 @@ fun CaptionToolScreen(
     DisposableEffect(Unit) {
         onDispose {
             viewModel.saveProjectOnExit()
+            captionViewModel.commitParagraphEdit()
             captionViewModel.saveProjectOnExit()
         }
     }
@@ -755,7 +760,27 @@ fun CaptionToolScreen(
                                         pipTracks = emptyList(),
                                         selectedTrackId = MAIN_TRACK_ID,
                                         currentTimelinePositionMs = state.currentVideoPositionMs,
-                                        isTimelineScrubbing = state.isTimelineScrubbing
+                                        isTimelineScrubbing = state.isTimelineScrubbing,
+                                        overlayContent = if (media.mediaType == CropMediaType.VIDEO && captionState.segments.isNotEmpty()) {
+                                            {
+                                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                                    drawIntoCanvas { canvas ->
+                                                        CaptionCanvasRenderer.drawFrame(
+                                                            canvas = canvas.nativeCanvas,
+                                                            width = size.width.toInt().coerceAtLeast(1),
+                                                            height = size.height.toInt().coerceAtLeast(1),
+                                                            segments = captionState.segments,
+                                                            positionMs = state.currentVideoPositionMs,
+                                                            config = captionState.config,
+                                                            fillSolidGreenBackground = false,
+                                                            drawBoundsGuide = false
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        }
                                     )
 
                                     val effectiveSlider = when {
@@ -1034,112 +1059,7 @@ fun CaptionToolScreen(
 
                                 // === BELOW CROP EXPORT BUTTON: CAPTION TOOL OPTIONS ===
 
-                                // 1. Live Caption Preview (drag vertically & pinch-zoom captions)
-                                if (media.mediaType == CropMediaType.VIDEO) {
-                                    NeumorphicGlassCard(
-                                        cornerRadius = 18.dp,
-                                        elevation = 5.dp,
-                                        modifier = Modifier.testTag("caption_live_preview_card")
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(10.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = "Caption Preview",
-                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = FrameScopeColors.TextPrimary
-                                                )
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        color = FrameScopeColors.InnerSurface,
-                                                        border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
-                                                        modifier = Modifier
-                                                            .minimumInteractiveComponentSize()
-                                                            .clip(RoundedCornerShape(10.dp))
-                                                            .clickable(onClick = captionViewModel::toggleVideoPlayPause)
-                                                            .testTag("caption_play_pause_button")
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = if (captionState.isVideoPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                                contentDescription = if (captionState.isVideoPlaying) "Pause caption preview" else "Play caption preview",
-                                                                tint = FrameScopeColors.SelectionBlue,
-                                                                modifier = Modifier.size(18.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    Surface(
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        color = FrameScopeColors.InnerSurface,
-                                                        border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
-                                                        modifier = Modifier
-                                                            .minimumInteractiveComponentSize()
-                                                            .clip(RoundedCornerShape(10.dp))
-                                                            .clickable(onClick = captionViewModel::toggleGreenScreenPreviewMode)
-                                                            .testTag("caption_toggle_green_preview")
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = if (captionState.isGreenScreenPreviewMode) Icons.Rounded.Visibility else Icons.Rounded.CropFree,
-                                                                contentDescription = "Toggle caption preview background",
-                                                                tint = FrameScopeColors.SelectionBlue,
-                                                                modifier = Modifier.size(18.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            CaptionWorkspaceCanvas(
-                                                media = media,
-                                                segments = captionState.segments,
-                                                config = captionState.config,
-                                                isGreenScreenPreviewMode = captionState.isGreenScreenPreviewMode,
-                                                overlayOpacity = captionState.overlayOpacity,
-                                                isVideoPlaying = captionState.isVideoPlaying,
-                                                videoVolume = captionState.videoVolume,
-                                                currentPositionMs = captionState.currentVideoPositionMs,
-                                                seekRequestMs = captionState.seekRequestMs,
-                                                maxWorkspaceHeightDp = (maxWorkspaceHeightDp * 0.72f).coerceIn(170.dp, 300.dp),
-                                                maxWorkspaceWidthDp = maxWorkspaceWidthDp - 24.dp,
-                                                onPositionChanged = captionViewModel::updateVideoPosition,
-                                                onSeekHandled = captionViewModel::clearSeekRequest,
-                                                onPlaybackEnded = { captionViewModel.setVideoPlaying(false) },
-                                                onTransformGestureStart = captionViewModel::beginTransformGesture,
-                                                onTransformChanged = captionViewModel::updateCaptionTransform,
-                                                onTransformGestureEnd = captionViewModel::commitTransformGesture
-                                            )
-                                        }
-                                    }
-
-                                    CaptionPlaybackScrubberCard(
-                                        durationMs = media.durationMs,
-                                        currentPositionMs = captionState.currentVideoPositionMs,
-                                        segmentCount = captionState.segments.size,
-                                        onSeek = captionViewModel::seekVideo
-                                    )
-                                }
-
-                                // 2. Whisper Model (.bin)
+                                // 1. Whisper Model (.bin)
                                 WhisperModelOptionsCard(
                                     snapshot = captionState.modelSnapshot,
                                     isImporting = captionState.isImportingModel,
@@ -1227,12 +1147,13 @@ fun CaptionToolScreen(
                                     }
                                 )
 
-                                // 9. Unified Caption Segment (single continuous paragraph, pause emojis, zero gaps/timestamps)
+                                // 8. Unified Caption Segment (directly inline-editable continuous paragraph)
                                 CaptionSegmentsEditorCard(
                                     segments = captionState.segments,
                                     config = captionState.config,
-                                    onAddSegment = captionViewModel::addCaptionSegmentAtPlayhead,
-                                    onReplaceParagraph = captionViewModel::replaceAllCaptionText
+                                    onBeginParagraphEdit = captionViewModel::beginParagraphEdit,
+                                    onUpdateParagraphLive = captionViewModel::updateParagraphTextLive,
+                                    onCommitParagraphEdit = captionViewModel::commitParagraphEdit
                                 )
 
                                 Spacer(modifier = Modifier.height(10.dp))
