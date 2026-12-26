@@ -188,6 +188,32 @@ object CutoutSegmenterEngine {
         }
     }
 
+    /**
+     * Inspects a validated TFLite model's MediaPipe output labels on CPU so imported
+     * models can be routed to the correct role regardless of how the user renamed them.
+     */
+    fun inspectModelLabels(context: Context, modelFile: File): List<String> {
+        return runCatching {
+            val mapped = mapModelFile(modelFile.absolutePath)
+            val baseOptions = BaseOptions.builder()
+                .setModelAssetBuffer(mapped)
+                .setDelegate(Delegate.CPU)
+                .build()
+            val options = ImageSegmenter.ImageSegmenterOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.IMAGE)
+                .setOutputConfidenceMasks(true)
+                .setOutputCategoryMask(false)
+                .build()
+            val seg = ImageSegmenter.createFromOptions(context, options)
+            try {
+                runCatching { seg.labels }.getOrDefault(emptyList())
+            } finally {
+                runCatching { seg.close() }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     private fun getOrCreateLocked(
         context: Context,
         modelPath: String,

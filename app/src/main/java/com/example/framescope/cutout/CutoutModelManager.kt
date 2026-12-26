@@ -137,22 +137,25 @@ class CutoutModelManager(private val context: Context) {
         val currentMap = loadSnapshot().modelsByKind.toMutableMap()
 
         for (uri in uris) {
-            val displayName = queryDisplayName(uri) ?: "selected_file"
-            val lower = displayName.lowercase(Locale.US)
+            val displayName = queryDisplayName(uri) ?: "model.tflite"
+            val magic = peekMagicHeader(uri)
+            val isZip = magic.isZip || displayName.lowercase(Locale.US).endsWith(".zip")
+            val isTflite = magic.isTflite
+
             when {
-                lower.endsWith(".zip") -> {
+                isZip -> {
                     val zipResult = extractModelsFromZip(uri, currentMap)
                     imported += zipResult.first
                     skipped += zipResult.second
                     errors += zipResult.third
                 }
 
-                lower.endsWith(".tflite") -> {
+                isTflite -> {
                     val singleResult = importSingleTflite(uri, displayName, currentMap)
                     singleResult.onSuccess { kind ->
                         imported += kind
                     }.onFailure { err ->
-                        errors += err.message ?: "Failed to import $displayName."
+                        errors += err.message ?: "Not supported"
                     }
                 }
 
@@ -187,26 +190,28 @@ class CutoutModelManager(private val context: Context) {
         displayName: String,
         currentMap: MutableMap<CutoutModelKind, CutoutModelInfo>
     ): Result<CutoutModelKind> = runCatching {
-        val kind = CutoutModelKind.fromFileName(displayName)
-            ?: error("Not supported")
-
-        val tempFile = File(modelsDir, "${kind.name.lowercase(Locale.US)}_${System.currentTimeMillis()}.tmp")
-        val targetFile = File(modelsDir, kind.expectedFileName)
-
+        val tempFile = File(modelsDir, "import_${System.currentTimeMillis()}.tmp")
         val shaPrefix = copyUriToTempAndHash(uri, tempFile)
-        val validationError = validateTfliteFile(tempFile, kind)
-        if (validationError != null) {
+
+        if (!isValidRawTflite(tempFile)) {
             runCatching { tempFile.delete() }
-            error(validationError)
+            error("Not supported")
         }
 
+        val kind = detectModelKind(
+            tempFile = tempFile,
+            originalName = displayName,
+            currentMap = currentMap
+        )
+        val targetFile = File(modelsDir, kind.expectedFileName)
         commitModelFile(tempFile, targetFile, kind, shaPrefix, currentMap)
         kind
     }
 
     /**
      * Returns (importedKinds, skippedEntries, errors).
-     * Enforces zip-slip protection, ignores non-target files safely, and enforces per-entry byte cap.
+     * Accepts any `.tflite` / `TFL3` model entry inside the ZIP regardless of filename.
+     * Enforces zip-slip protection, skips non-model entries safely, and enforces per-entry byte cap.
      */
     private fun extractModelsFromZip(
         uri: Uri,
@@ -236,16 +241,11 @@ class CutoutModelManager(private val context: Context) {
                             if (baseName.startsWith("._") || baseName.isBlank()) {
                                 continue
                             }
-                            val kind = CutoutModelKind.fromFileName(baseName)
-                            if (kind == null) {
-                                if (baseName.lowercase(Locale.US).endsWith(".tflite")) {
-                                    skipped += baseName
-                                }
+                            if (!baseName.lowercase(Locale.US).endsWith(".tflite")) {
                                 continue
                             }
 
-                            val tempFile = File(modelsDir, "${kind.name.lowercase(Locale.US)}_zip_${System.currentTimeMillis()}.tmp")
-                            val targetFile = File(modelsDir, kind.expectedFileName)
+                            val tempFile = File(modelsDir, "zip_${System.currentTimeMillis()}_${imported.size}.tmp")
                             val digest = MessageDigest.getInstance("SHA-256")
                             var totalBytes = 0L
                             var exceededCap = false
@@ -265,19 +265,18 @@ class CutoutModelManager(private val context: Context) {
                                 fos.flush()
                             }
 
-                            if (exceededCap) {
+                            if (exceededCap || !isValidRawTflite(tempFile)) {
                                 runCatching { tempFile.delete() }
-                                errors += "$baseName exceeds maximum allowed model size."
+                                skipped += baseName
                                 continue
                             }
 
-                            val validationError = validateTfliteFile(tempFile, kind)
-                            if (validationError != null) {
-                                runCatching { tempFile.delete() }
-                                errors += validationError
-                                continue
-                            }
-
+                            val kind = detectModelKind(
+                                tempFile = tempFile,
+                                originalName = baseName,
+                                currentMap = currentMap
+                            )
+                            val targetFile = File(modelsDir, kind.expectedFileName)
                             val shaPrefix = digest.digest().joinToString("") { "%02x".format(it) }.take(12)
                             commitModelFile(tempFile, targetFile, kind, shaPrefix, currentMap)
                             imported += kind
@@ -288,13 +287,65 @@ class CutoutModelManager(private val context: Context) {
                 }
             }
         }.onFailure { err ->
-            errors += err.message ?: "Failed to read ZIP archive."
+            errors += err.message ?: "Not supported"
         }
 
         if (imported.isEmpty() && errors.isEmpty()) {
             errors += "Not supported"
         }
         return Triple(imported, skipped, errors)
+    }
+
+    private fun isValidRawTflite(file: File): Boolean {
+        return file.exists() &&
+            file.length() >= MIN_MODEL_BYTES &&
+            file.length() <= MAX_MODEL_BYTES &&
+            hasValidTfliteHeader(file)
+    }
+
+    /**
+     * Determines which model slot a validated TFLite file belongs to WITHOUT requiring
+     * any exact filename:
+     * 1. Inspects MediaPipe output labels inside the TFLite model metadata.
+     * 2. Falls back to loose filename hints if metadata labels are absent.
+     * 3. Falls back to the single currently missing slot (e.g. selfie_multiclass_256x256.tflite).
+     * 4. Falls back to model file size heuristic.
+     */
+    private fun detectModelKind(
+        tempFile: File,
+        originalName: String,
+        currentMap: Map<CutoutModelKind, CutoutModelInfo>
+    ): CutoutModelKind {
+        val labels = CutoutSegmenterEngine.inspectModelLabels(context, tempFile)
+            .map { it.lowercase(Locale.US) }
+
+        if (labels.isNotEmpty()) {
+            val isMulticlass = labels.size >= 4 ||
+                labels.any { it.contains("clothes") || it.contains("body") || it.contains("face") }
+            if (isMulticlass) return CutoutModelKind.SELFIE_MULTICLASS
+
+            val isHairOnly = labels.any { it.contains("hair") } && labels.size <= 3
+            if (isHairOnly) return CutoutModelKind.HAIR_SEGMENTER
+
+            if (labels.size in 1..3) return CutoutModelKind.SELFIE_SEGMENTER
+        }
+
+        val lowerName = originalName.lowercase(Locale.US)
+        when {
+            lowerName.contains("multiclass") || lowerName.contains("multi") -> return CutoutModelKind.SELFIE_MULTICLASS
+            lowerName.contains("hair") -> return CutoutModelKind.HAIR_SEGMENTER
+            lowerName.contains("selfie") -> return CutoutModelKind.SELFIE_SEGMENTER
+        }
+
+        val missing = CutoutModelKind.entries.filterNot { currentMap.containsKey(it) }
+        if (missing.size == 1) return missing.first()
+
+        val sizeBytes = tempFile.length()
+        return when {
+            sizeBytes >= 2L * 1024L * 1024L -> CutoutModelKind.SELFIE_MULTICLASS
+            sizeBytes >= 450L * 1024L -> CutoutModelKind.HAIR_SEGMENTER
+            else -> CutoutModelKind.SELFIE_SEGMENTER
+        }
     }
 
     private fun commitModelFile(
@@ -406,7 +457,28 @@ class CutoutModelManager(private val context: Context) {
         }
     }
 
+    private data class MagicKind(val isZip: Boolean, val isTflite: Boolean)
+
+    private fun peekMagicHeader(uri: Uri): MagicKind {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { inp ->
+                val header = ByteArray(8)
+                val read = inp.read(header)
+                val isZip = read >= 4 &&
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte()
+                val isTflite = read >= 8 &&
+                    header[4] == 'T'.code.toByte() &&
+                    header[5] == 'F'.code.toByte() &&
+                    header[6] == 'L'.code.toByte() &&
+                    header[7] == '3'.code.toByte()
+                MagicKind(isZip = isZip, isTflite = isTflite)
+            } ?: MagicKind(isZip = false, isTflite = false)
+        }.getOrDefault(MagicKind(isZip = false, isTflite = false))
+    }
+
     companion object {
+        private const val MIN_MODEL_BYTES = 64L * 1024L
         private const val MAX_MODEL_BYTES = 200L * 1024L * 1024L // 200 MB safety cap per model
     }
 }
