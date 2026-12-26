@@ -119,7 +119,6 @@ fun CaptionToolScreen(
 
     var activeFloatingSlider by remember { mutableStateOf(ActiveFloatingCaptionSlider.NONE) }
     var showMediaInfoOverlay by remember { mutableStateOf(false) }
-    var showLanguageDrawer by remember { mutableStateOf(false) }
     var showProjectSettingsDialog by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<CropProjectRecord?>(null) }
     var viewingProjectInfo by remember { mutableStateOf<CropProjectRecord?>(null) }
@@ -218,7 +217,7 @@ fun CaptionToolScreen(
         onDispose { viewModel.saveProjectOnExit() }
     }
 
-    BackHandler(enabled = !showLanguageDrawer && !state.showImportPanel && state.media != null) {
+    BackHandler(enabled = !state.showImportPanel && state.media != null) {
         viewModel.openImportPanel()
     }
 
@@ -299,9 +298,7 @@ fun CaptionToolScreen(
                     if (activeMedia != null) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             FloatingInfoItemRow("Canvas", "Free / Original (${activeMedia.displayWidth}×${activeMedia.displayHeight})")
-                            FloatingInfoItemRow("Export", "Solid Green Screen (#00FF00) MP4")
                             FloatingInfoItemRow("Model", state.modelSnapshot.selectedModel?.displayName ?: "Not imported")
-                            FloatingInfoItemRow("Language", state.config.outputLanguageName)
                             FloatingInfoItemRow("Codec", mapVideoCodecLabel(activeMedia.sourceVideoMime))
                             FloatingInfoItemRow("Bitrate", formatMetadataBitrate(activeMedia.originalBitrateBps))
                         FloatingInfoItemRow(
@@ -649,35 +646,23 @@ fun CaptionToolScreen(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
-                                            color = if (state.isGreenScreenPreviewMode) FrameScopeColors.ReadyGreenBg else FrameScopeColors.SelectionBlueTint,
-                                            border = BorderStroke(
-                                                1.25.dp,
-                                                if (state.isGreenScreenPreviewMode) FrameScopeColors.ReadyGreen else FrameScopeColors.SelectionBlue
-                                            ),
+                                            color = FrameScopeColors.InnerSurface,
+                                            border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
                                             modifier = Modifier
                                                 .minimumInteractiveComponentSize()
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable(onClick = viewModel::toggleGreenScreenPreviewMode)
                                                 .testTag("caption_toggle_green_preview")
                                         ) {
-                                            Row(
+                                            Box(
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
-                                                    imageVector = if (state.isGreenScreenPreviewMode) Icons.Rounded.CropFree else Icons.Rounded.Visibility,
-                                                    contentDescription = "Toggle green screen preview",
-                                                    tint = if (state.isGreenScreenPreviewMode) FrameScopeColors.ReadyGreen else FrameScopeColors.SelectionBlue,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Text(
-                                                    text = if (state.isGreenScreenPreviewMode) "#00FF00" else "Video",
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    ),
-                                                    color = FrameScopeColors.TextPrimary
+                                                    imageVector = if (state.isGreenScreenPreviewMode) Icons.Rounded.Visibility else Icons.Rounded.CropFree,
+                                                    contentDescription = "Toggle preview background",
+                                                    tint = FrameScopeColors.SelectionBlue,
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
@@ -725,19 +710,13 @@ fun CaptionToolScreen(
                                     onOpenExportedVideo = onPlayVideo
                                 )
 
-                                // 3. Choose Language Row (opens right-aligned floating searchable drawer)
-                                ChooseLanguageCard(
-                                    selectedLanguageName = state.config.outputLanguageName,
-                                    onOpenDrawer = { showLanguageDrawer = true }
-                                )
-
-                                // 4. Exactly 6 Animation Styles
+                                // 3. Exactly 6 Animation Styles
                                 AnimationStyleCard(
                                     selected = state.config.animationStyle,
                                     onSelect = viewModel::selectAnimationStyle
                                 )
 
-                                // 5. Word View (1..5) & Fixed Visible Rows (1..5)
+                                // 4. Word View (1..5) & Fixed Visible Rows (1..5)
                                 WordViewAndRowsCard(
                                     wordView = state.config.wordView,
                                     visibleRows = state.config.visibleRows,
@@ -745,7 +724,7 @@ fun CaptionToolScreen(
                                     onSelectVisibleRows = viewModel::selectVisibleRows
                                 )
 
-                                // 6. SRT Import & Download
+                                // 5. SRT Import & Download
                                 SrtOptionsCard(
                                     segmentCount = state.segments.size,
                                     onImportSrt = {
@@ -774,7 +753,7 @@ fun CaptionToolScreen(
                                     }
                                 )
 
-                                // 7. Caption Segments (mirrors Word View x Visible Rows; no timestamps, no mini word chips)
+                                // 6. Caption Segments (all captions stacked in ONE card, zero gaps)
                                 CaptionSegmentsEditorCard(
                                     segments = state.segments,
                                     currentPositionMs = state.currentVideoPositionMs,
@@ -793,15 +772,6 @@ fun CaptionToolScreen(
             }
         }
         }
-
-        // Right-aligned floating vertical searchable Language Picker Drawer
-        // Closes ONLY when tapping the left gap/scrim or pressing Back
-        LanguagePickerFloatingDrawer(
-            visible = showLanguageDrawer,
-            selectedLanguageCode = state.config.outputLanguageCode,
-            onSelectLanguage = viewModel::selectOutputLanguage,
-            onDismiss = { showLanguageDrawer = false }
-        )
     }
 }
 

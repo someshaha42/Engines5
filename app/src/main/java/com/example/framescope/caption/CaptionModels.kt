@@ -28,60 +28,6 @@ enum class CaptionVisibleRows(val label: String, val rowCount: Int) {
     FIVE("5", 5)
 }
 
-data class CaptionLanguageOption(
-    val code: String,
-    val name: String
-)
-
-object CaptionLanguages {
-    val DEFAULT = CaptionLanguageOption("en", "English")
-
-    val ALL: List<CaptionLanguageOption> = listOf(
-        DEFAULT,
-        CaptionLanguageOption("bn", "Bengali"),
-        CaptionLanguageOption("hi", "Hindi"),
-        CaptionLanguageOption("es", "Spanish"),
-        CaptionLanguageOption("fr", "French"),
-        CaptionLanguageOption("de", "German"),
-        CaptionLanguageOption("ar", "Arabic"),
-        CaptionLanguageOption("pt", "Portuguese"),
-        CaptionLanguageOption("ru", "Russian"),
-        CaptionLanguageOption("uk", "Ukrainian"),
-        CaptionLanguageOption("it", "Italian"),
-        CaptionLanguageOption("ja", "Japanese"),
-        CaptionLanguageOption("ko", "Korean"),
-        CaptionLanguageOption("zh", "Chinese"),
-        CaptionLanguageOption("tr", "Turkish"),
-        CaptionLanguageOption("id", "Indonesian"),
-        CaptionLanguageOption("vi", "Vietnamese"),
-        CaptionLanguageOption("th", "Thai"),
-        CaptionLanguageOption("nl", "Dutch"),
-        CaptionLanguageOption("pl", "Polish"),
-        CaptionLanguageOption("ur", "Urdu"),
-        CaptionLanguageOption("ta", "Tamil"),
-        CaptionLanguageOption("te", "Telugu"),
-        CaptionLanguageOption("mr", "Marathi"),
-        CaptionLanguageOption("gu", "Gujarati"),
-        CaptionLanguageOption("pa", "Punjabi"),
-        CaptionLanguageOption("fa", "Persian"),
-        CaptionLanguageOption("ms", "Malay"),
-        CaptionLanguageOption("tl", "Filipino"),
-        CaptionLanguageOption("el", "Greek"),
-        CaptionLanguageOption("he", "Hebrew"),
-        CaptionLanguageOption("sv", "Swedish"),
-        CaptionLanguageOption("no", "Norwegian"),
-        CaptionLanguageOption("da", "Danish"),
-        CaptionLanguageOption("fi", "Finnish"),
-        CaptionLanguageOption("cs", "Czech"),
-        CaptionLanguageOption("ro", "Romanian"),
-        CaptionLanguageOption("hu", "Hungarian")
-    )
-
-    fun findByCode(code: String): CaptionLanguageOption {
-        return ALL.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: DEFAULT
-    }
-}
-
 enum class CaptionTextOutputMode(val label: String, val shortLabel: String, val description: String) {
     ENGLISH_ALPHABET(
         "English Alphabet (A–Z)",
@@ -151,8 +97,6 @@ data class CaptionConfig(
     val wordView: CaptionWordView = CaptionWordView.ONE,
     val visibleRows: CaptionVisibleRows = CaptionVisibleRows.ONE,
     val textOutputMode: CaptionTextOutputMode = CaptionTextOutputMode.ENGLISH_ALPHABET,
-    val outputLanguageCode: String = "en",
-    val outputLanguageName: String = "English",
     val wordHighlighting: Boolean = true,
     val globalVisible: Boolean = true,
     val transform: CaptionTransform = CaptionTransform(),
@@ -186,8 +130,17 @@ data class CaptionProjectData(
 )
 
 object CaptionWordTimingBuilder {
-    fun distributeWords(text: String, startMs: Long, endMs: Long): List<CaptionWord> {
-        val cleaned = CaptionTextTransformer.stripSpeechSymbols(text, keepCombiningMarks = true)
+    fun distributeWords(
+        text: String,
+        startMs: Long,
+        endMs: Long,
+        stripSymbols: Boolean = true
+    ): List<CaptionWord> {
+        val cleaned = if (stripSymbols) {
+            CaptionTextTransformer.stripSpeechSymbols(text, keepCombiningMarks = true)
+        } else {
+            text.trim()
+        }
         val tokens = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (tokens.isEmpty()) return emptyList()
         val safeStart = startMs.coerceAtLeast(0L)
@@ -215,8 +168,7 @@ object CaptionWordTimingBuilder {
     }
 
     fun rebuildTextFromWords(words: List<CaptionWord>): String {
-        val raw = words.joinToString(" ") { it.text.trim() }.trim()
-        return CaptionTextTransformer.stripSpeechSymbols(raw, keepCombiningMarks = true)
+        return words.joinToString(" ") { it.text.trim() }.trim()
     }
 }
 
@@ -281,15 +233,12 @@ object CaptionGroupingBuilder {
         for (seg in orderedSegments) {
             val segWords = seg.effectiveWords().sortedBy { it.startMs }
             for (w in segWords) {
-                val cleaned = CaptionTextTransformer.stripSpeechSymbols(
-                    w.text,
-                    keepCombiningMarks = true
-                )
-                if (cleaned.isNotBlank()) {
+                val display = w.text.trim()
+                if (display.isNotBlank()) {
                     flatWords += CaptionWordRef(
                         segmentId = seg.id,
                         word = w,
-                        displayText = cleaned,
+                        displayText = display,
                         detectedLanguage = seg.detectedLanguage
                     )
                 }

@@ -46,7 +46,7 @@ object CaptionTextTransformer {
      * Removes commas, full stops, quotes, dashes, and all punctuation/symbols
      * so captions display clean spoken words only.
      */
-    fun stripSpeechSymbols(text: String, keepCombiningMarks: Boolean = false): String {
+    fun stripSpeechSymbols(text: String, keepCombiningMarks: Boolean = true): String {
         if (text.isBlank()) return ""
         val sb = StringBuilder(text.length)
         var lastWasSpace = true
@@ -59,11 +59,16 @@ object CaptionTextTransformer {
                     sb.append(ch)
                     lastWasSpace = false
                 }
-                keepCombiningMarks && type == Character.NON_SPACING_MARK.toInt() -> {
+                keepCombiningMarks && (
+                    type == Character.NON_SPACING_MARK.toInt() ||
+                        type == Character.COMBINING_SPACING_MARK.toInt() ||
+                        ch == '\u200C' || ch == '\u200D'
+                    ) -> {
                     sb.append(ch)
+                    lastWasSpace = false
                 }
                 else -> {
-                    // Treat whitespace, commas, periods, dashes, slashes, and symbols as word separators
+                    // Treat whitespace, commas, periods, dari (।), dashes, slashes, and symbols as word separators
                     if (!lastWasSpace) {
                         sb.append(' ')
                         lastWasSpace = true

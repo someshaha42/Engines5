@@ -255,11 +255,7 @@ class WhisperModelManager(private val context: Context) {
             headerValid = headerValid,
             importedAtMs = System.currentTimeMillis(),
             sha256Prefix = shaPrefix,
-            notes = if (isEnglishOnly) {
-                "On-device whisper.cpp GGML • English only (en-US / en / en-GB)"
-            } else {
-                "On-device whisper.cpp GGML • Running in English mode"
-            }
+            notes = "On-device whisper.cpp GGML • Offline recognition"
         )
     }
 

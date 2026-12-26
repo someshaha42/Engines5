@@ -381,11 +381,6 @@ internal fun SpeechAndExportCard(
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = FrameScopeColors.TextPrimary
                 )
-                Text(
-                    text = "Solid #00FF00 • White Text",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = FrameScopeColors.ReadyGreen
-                )
             }
 
             if (isRecognizing) {
@@ -945,56 +940,68 @@ internal fun CaptionSegmentsEditorCard(
                     color = FrameScopeColors.TextMuted
                 )
             } else {
-                pages.forEachIndexed { idx, page ->
-                    val isSelected = idx == activePageIndex
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) FrameScopeColors.SelectionBlueTint.copy(alpha = 0.55f) else FrameScopeColors.InnerSurface,
-                        border = BorderStroke(
-                            if (isSelected) 1.5.dp else 1.dp,
-                            if (isSelected) FrameScopeColors.SelectionBlue else FrameScopeColors.BorderSubtle
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSeekToMs(page.startMs) }
-                            .testTag("caption_page_card_$idx")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = FrameScopeColors.InnerSurface,
+                    border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .testTag("caption_segments_unified_card")
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        pages.forEachIndexed { idx, page ->
+                            val isSelected = idx == activePageIndex
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (isSelected) FrameScopeColors.SelectionBlueTint.copy(alpha = 0.52f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable { onSeekToMs(page.startMs) }
+                                    .padding(start = 12.dp, end = 2.dp)
+                                    .testTag("caption_page_card_$idx"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                page.rows.forEach { row ->
-                                    Text(
-                                        text = row.lineText,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                            lineHeight = 20.sp
-                                        ),
-                                        color = FrameScopeColors.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                                ) {
+                                    page.rows.forEach { row ->
+                                        Text(
+                                            text = row.lineText,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                lineHeight = 19.sp
+                                            ),
+                                            color = FrameScopeColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { editingPage = page },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("caption_edit_page_$idx")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Edit caption",
+                                        tint = if (isSelected) FrameScopeColors.SelectionBlue else FrameScopeColors.TextSecondary,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
-                            IconButton(
-                                onClick = { editingPage = page },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("caption_edit_page_$idx")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "Edit caption",
-                                    tint = if (isSelected) FrameScopeColors.SelectionBlue else FrameScopeColors.TextSecondary,
-                                    modifier = Modifier.size(18.dp)
+                            if (idx < pages.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = FrameScopeColors.BorderSubtle.copy(alpha = 0.45f)
                                 )
                             }
                         }

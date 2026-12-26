@@ -165,52 +165,11 @@ object CaptionCanvasRenderer {
         if (rows.isEmpty()) return
 
         val baseDim = min(width, height).toFloat().coerceAtLeast(120f)
-        val userScale = config.transform.scale.coerceIn(0.45f, 3.0f)
-        val requestedFontPx = (baseDim * (config.fontSizeSp / 340f)).coerceIn(14f, baseDim * 0.22f) * userScale
+        // Unrestricted zoom: let the user scale freely without hitting an artificial canvas-edge cap
+        val userScale = config.transform.scale.coerceAtLeast(0.15f)
+        val baseFontPx = ((baseDim * (config.fontSizeSp / 340f)).coerceAtLeast(12f) * userScale).coerceAtLeast(6f)
 
-        // Account for animation overshoot (Pop 1.16x, Expanding ~1.12x with letterSpacing, Stacked 1.06x)
-        val animScaleMarginX = when (config.animationStyle) {
-            CaptionAnimationStyle.POP -> 1.18f
-            CaptionAnimationStyle.EXPANDING -> 1.18f
-            CaptionAnimationStyle.STACKED -> 1.08f
-            CaptionAnimationStyle.NORMAL -> 1.06f
-            else -> 1.04f
-        }
-        val animScaleMarginY = when (config.animationStyle) {
-            CaptionAnimationStyle.POP -> 1.18f
-            CaptionAnimationStyle.STACKED -> 1.28f
-            CaptionAnimationStyle.EXPANDING -> 1.08f
-            else -> 1.06f
-        }
-
-        val safeMarginX = max(8f, width * 0.04f)
-        val safeMarginY = max(8f, height * 0.04f)
-        val maxAllowedW = (width - safeMarginX * 2f).coerceAtLeast(24f)
-        val maxAllowedH = (height - safeMarginY * 2f).coerceAtLeast(24f)
-
-        // First measure strictly 1 line per row (NO line wrapping ever!)
         textPaint.letterSpacing = 0f
-        textPaint.textSize = requestedFontPx
-        val rawSpaceW = textPaint.measureText(" ")
-        var rawMaxLineW = 0f
-        for (row in rows) {
-            val lw = row.words.sumOf { textPaint.measureText(it.displayText).toDouble() }.toFloat() +
-                rawSpaceW * (row.words.size - 1).coerceAtLeast(0)
-            if (lw > rawMaxLineW) rawMaxLineW = lw
-        }
-        val rawStrokePad = max(2f, requestedFontPx * 0.14f)
-        val rawGuidePadX = if (drawBoundsGuide) requestedFontPx * 0.50f else 0f
-        val rawGuidePadY = if (drawBoundsGuide) requestedFontPx * 0.28f else 0f
-        val rawLineH = requestedFontPx * 1.32f
-        val rawTotalW = rawMaxLineW * animScaleMarginX + rawStrokePad * 2f + rawGuidePadX * 2f
-        val rawTotalH = rows.size * rawLineH * animScaleMarginY + rawStrokePad * 2f + rawGuidePadY * 2f
-
-        val fitScaleW = if (rawTotalW > 1f) maxAllowedW / rawTotalW else 1f
-        val fitScaleH = if (rawTotalH > 1f) maxAllowedH / rawTotalH else 1f
-        val fitScale = min(1f, min(fitScaleW, fitScaleH)).coerceIn(0.08f, 1f)
-
-        val baseFontPx = (requestedFontPx * fitScale).coerceAtLeast(6f)
-
         textPaint.textSize = baseFontPx
         strokePaint.textSize = baseFontPx
         strokePaint.strokeWidth = max(1.5f, baseFontPx * 0.14f)
@@ -238,32 +197,23 @@ object CaptionCanvasRenderer {
 
         if (finalLines.isEmpty()) return
 
-        var maxLineW = 0f
         val lineWidths = finalLines.map { line ->
-            val lw = line.sumOf { it.textWidth.toDouble() }.toFloat() +
+            line.sumOf { it.textWidth.toDouble() }.toFloat() +
                 spaceWidth * (line.size - 1).coerceAtLeast(0)
-            if (lw > maxLineW) maxLineW = lw
-            lw
         }
 
         val totalBlockHeight = finalLines.size * lineHeight
-        val strokePad = strokePaint.strokeWidth
-        val padX = if (drawBoundsGuide) baseFontPx * 0.48f else 0f
-        val padY = if (drawBoundsGuide) baseFontPx * 0.26f else 0f
-
-        val halfBlockW = (maxLineW * animScaleMarginX) * 0.5f + strokePad + padX
-        val halfBlockH = (totalBlockHeight * animScaleMarginY) * 0.5f + strokePad + padY
-
-        val rawCenterX = (width * 0.5f) + (config.transform.offsetX.coerceIn(-0.5f, 0.5f) * width)
-        val rawCenterY = (height * 0.5f) + (config.transform.offsetY.coerceIn(-0.5f, 0.5f) * height)
-
-        val minCenterX = (safeMarginX + halfBlockW).coerceAtMost(width * 0.5f)
-        val maxCenterX = (width - safeMarginX - halfBlockW).coerceAtLeast(width * 0.5f)
-        val minCenterY = (safeMarginY + halfBlockH).coerceAtMost(height * 0.5f)
-        val maxCenterY = (height - safeMarginY - halfBlockH).coerceAtLeast(height * 0.5f)
-
-        val centerX = rawCenterX.coerceIn(minCenterX, maxCenterX)
-        val centerY = rawCenterY.coerceIn(minCenterY, maxCenterY)
+        // Horizontal position is strictly locked to the center of the canvas
+        val centerX = width * 0.5f
+        // Vertical position moves freely up and down only
+        val rawCenterY = (height * 0.5f) + (config.transform.offsetY.coerceIn(-0.49f, 0.49f) * height)
+        val halfBlockH = totalBlockHeight * 0.5f
+        val safeMarginY = max(4f, height * 0.02f)
+        val centerY = if (halfBlockH < (height * 0.5f - safeMarginY)) {
+            rawCenterY.coerceIn(safeMarginY + halfBlockH, height - safeMarginY - halfBlockH)
+        } else {
+            rawCenterY.coerceIn(0f, height.toFloat())
+        }
         val topY = centerY - totalBlockHeight * 0.5f
 
         val whiteColor = Color.WHITE
@@ -271,20 +221,6 @@ object CaptionCanvasRenderer {
 
         val fm = textPaint.fontMetrics
         val baselineOffset = -(fm.ascent + fm.descent) * 0.5f
-
-        if (drawBoundsGuide) {
-            val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 2.5f
-                color = Color.argb(175, 255, 255, 255)
-            }
-            val gLeft = (centerX - maxLineW * 0.5f - padX).coerceAtLeast(safeMarginX * 0.5f)
-            val gTop = (topY - padY).coerceAtLeast(safeMarginY * 0.5f)
-            val gRight = (centerX + maxLineW * 0.5f + padX).coerceAtMost(width - safeMarginX * 0.5f)
-            val gBottom = (topY + totalBlockHeight + padY).coerceAtMost(height - safeMarginY * 0.5f)
-            guideRect.set(gLeft, gTop, gRight, gBottom)
-            canvas.drawRoundRect(guideRect, baseFontPx * 0.36f, baseFontPx * 0.36f, guidePaint)
-        }
 
         finalLines.forEachIndexed { lineIdx, line ->
             val lw = lineWidths[lineIdx]

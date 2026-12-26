@@ -7,18 +7,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,11 +29,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -187,10 +176,10 @@ fun CaptionWorkspaceCanvas(
                                         started = true
                                     }
                                     val t = latestTransform
-                                    val dx = pan.x / size.width.toFloat().coerceAtLeast(1f)
                                     val dy = pan.y / size.height.toFloat().coerceAtLeast(1f)
+                                    // Lock horizontal center (offsetX = 0f); vertical drag only + unrestricted zoom
                                     onTransformChanged(
-                                        t.offsetX + dx,
+                                        0f,
                                         t.offsetY + dy,
                                         t.scale * zoom
                                     )
@@ -225,84 +214,7 @@ fun CaptionWorkspaceCanvas(
                     positionMs = livePosMs,
                     config = config,
                     fillSolidGreenBackground = isGreenScreenPreviewMode,
-                    drawBoundsGuide = true
-                )
-            }
-        }
-
-        // Top-left preview status pill
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = Color(0xBD101622),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (isGreenScreenPreviewMode) Color(0xFF00FF00) else FrameScopeColors.SelectionBlue)
-                )
-                Text(
-                    text = if (isGreenScreenPreviewMode) {
-                        "Solid #00FF00 • ${config.animationStyle.label}"
-                    } else {
-                        "Video • ${config.animationStyle.label}"
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.5.sp
-                    ),
-                    color = Color.White,
-                    maxLines = 1
-                )
-            }
-        }
-
-        // Bottom-start gesture hint
-        if (segments.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color(0xBD101622),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 16.dp)
-            ) {
-                Text(
-                    text = "Run Speech Recognition or Import SRT to preview captions",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                )
-            }
-        }
-
-        // Bottom-end timestamp pill
-        if (media.durationMs > 0L) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = Color(0xBD101622),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-            ) {
-                Text(
-                    text = "${formatTimelineMs(livePosMs)} / ${formatTimelineMs(media.durationMs)}",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Default,
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 10.sp
-                    ),
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    drawBoundsGuide = false
                 )
             }
         }
