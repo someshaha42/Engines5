@@ -13,6 +13,7 @@ import com.example.framescope.caption.CaptionAnimationStyle
 import com.example.framescope.caption.CaptionAsrEngine
 import com.example.framescope.caption.CaptionAsrProgress
 import com.example.framescope.caption.CaptionConfig
+import com.example.framescope.caption.CaptionGenerationMode
 import com.example.framescope.caption.CaptionGreenScreenExporter
 import com.example.framescope.caption.CaptionProjectData
 import com.example.framescope.caption.CaptionProjectRepository
@@ -22,6 +23,7 @@ import com.example.framescope.caption.CaptionTransform
 import com.example.framescope.caption.CaptionVisibleRows
 import com.example.framescope.caption.CaptionWord
 import com.example.framescope.caption.CaptionWordRef
+import com.example.framescope.caption.CaptionWordStyle
 import com.example.framescope.caption.CaptionWordTimingBuilder
 import com.example.framescope.caption.CaptionWordView
 import com.example.framescope.caption.SrtCodec
@@ -570,6 +572,98 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
 
     fun selectTextOutputMode(mode: CaptionTextOutputMode) {
         updateConfig { it.copy(textOutputMode = mode) }
+    }
+
+    fun selectGenerationMode(mode: CaptionGenerationMode) {
+        updateConfig { it.copy(generationMode = mode) }
+    }
+
+    fun selectWordStyle(style: CaptionWordStyle) {
+        updateConfig { it.copy(wordStyle = style) }
+    }
+
+    /**
+     * Attaches the active media imported via CropToolViewModel so Crop Mode controls
+     * and Caption Mode controls stay synchronized on the same video/image project.
+     */
+    fun attachMedia(
+        media: ImportedMediaInfo,
+        projectId: String?,
+        projectTitle: String?,
+        localCopyPath: String?
+    ) {
+        val current = _uiState.value
+        if (current.media?.uri == media.uri && current.currentProjectId == projectId) return
+
+        viewModelScope.launch {
+            val savedData = projectId?.let { captionRepo.load(it) }
+            undoStack.clear()
+            redoStack.clear()
+            _uiState.update {
+                it.copy(
+                    media = media,
+                    showImportPanel = false,
+                    currentProjectId = projectId,
+                    currentProjectTitle = projectTitle ?: media.displayName,
+                    currentLocalCopyPath = localCopyPath,
+                    segments = if (projectId != null && savedData != null) savedData.segments else emptyList(),
+                    selectedSegmentId = savedData?.segments?.firstOrNull()?.id,
+                    config = savedData?.config ?: it.config,
+                    currentVideoPositionMs = 0L,
+                    seekRequestMs = 0L,
+                    canUndo = false,
+                    canRedo = false
+                )
+            }
+        }
+    }
+
+    /**
+     * Updates the full caption text from the unified paragraph editor without losing
+     * overall video timeline duration.
+     */
+    fun replaceAllCaptionText(newParagraphText: String) {
+        val clean = newParagraphText.trim()
+        val state = _uiState.value
+        pushUndoSnapshot()
+        if (clean.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    segments = emptyList(),
+                    selectedSegmentId = null,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+            }
+            persistCurrentCaptionData()
+            return
+        }
+        val startMs = state.segments.minOfOrNull { it.startMs } ?: 0L
+        val fallbackEnd = (state.media?.durationMs ?: 10_000L).coerceAtLeast(startMs + 1_000L)
+        val endMs = state.segments.maxOfOrNull { it.endMs }?.coerceAtLeast(startMs + 500L) ?: fallbackEnd
+        val singleSeg = CaptionSegment(
+            text = clean,
+            startMs = startMs,
+            endMs = endMs,
+            words = CaptionWordTimingBuilder.distributeWords(
+                text = clean,
+                startMs = startMs,
+                endMs = endMs,
+                stripSymbols = false,
+                rawCueSourceText = clean
+            ),
+            isVisible = true,
+            detectedLanguage = "en"
+        )
+        _uiState.update {
+            it.copy(
+                segments = listOf(singleSeg),
+                selectedSegmentId = singleSeg.id,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
     }
 
     fun setOverlayOpacity(opacity: Float) {

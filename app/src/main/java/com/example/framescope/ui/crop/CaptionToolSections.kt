@@ -73,11 +73,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.framescope.caption.CaptionAnimationStyle
 import com.example.framescope.caption.CaptionConfig
-import com.example.framescope.caption.CaptionGroupedPage
+import com.example.framescope.caption.CaptionGenerationMode
 import com.example.framescope.caption.CaptionGroupingBuilder
 import com.example.framescope.caption.CaptionSegment
 import com.example.framescope.caption.CaptionVisibleRows
 import com.example.framescope.caption.CaptionWordRef
+import com.example.framescope.caption.CaptionWordStyle
 import com.example.framescope.caption.CaptionWordView
 import com.example.framescope.caption.SrtCodec
 import com.example.framescope.caption.WhisperModelManager
@@ -332,6 +333,165 @@ internal fun WhisperModelOptionsCard(
                             testTag = "caption_select_model_${m.id}",
                             onClick = { onSelectModel(m.id) }
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Choose Mode Card — placed directly ABOVE Generate Speech.
+ * Switches between:
+ *  1) Text & Numbers (normal plain words & numbers)
+ *  2) Text, Numbers, Emoji & Symbol (adds $, ?, ! and emojis beside matching words with no space, never replacing words)
+ */
+@Composable
+internal fun CaptionChooseModeCard(
+    selectedMode: CaptionGenerationMode,
+    onSelectMode: (CaptionGenerationMode) -> Unit
+) {
+    NeumorphicGlassCard(
+        cornerRadius = 18.dp,
+        elevation = 5.dp,
+        modifier = Modifier.testTag("caption_choose_mode_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Choose Mode",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = FrameScopeColors.TextPrimary
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CaptionGenerationMode.entries.forEach { mode ->
+                    val isSelected = mode == selectedMode
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) FrameScopeColors.SelectionBlueTint else FrameScopeColors.InnerSurface,
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) FrameScopeColors.SelectionBlue else FrameScopeColors.BorderSubtle
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectMode(mode) }
+                            .testTag("caption_mode_${mode.name.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        width = if (isSelected) 5.dp else 1.5.dp,
+                                        color = if (isSelected) FrameScopeColors.SelectionBlue else FrameScopeColors.TextMuted,
+                                        shape = CircleShape
+                                    )
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = FrameScopeColors.TextPrimary
+                                )
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = FrameScopeColors.TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Word Style Card — 4 casing styles: Aa aa, Aa Aa, aa aa, AA AA.
+ */
+@Composable
+internal fun CaptionWordStyleCard(
+    selectedStyle: CaptionWordStyle,
+    onSelectStyle: (CaptionWordStyle) -> Unit
+) {
+    NeumorphicGlassCard(
+        cornerRadius = 18.dp,
+        elevation = 5.dp,
+        modifier = Modifier.testTag("caption_word_style_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Word Style",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = FrameScopeColors.TextPrimary
+                )
+                Text(
+                    text = selectedStyle.description,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = FrameScopeColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CaptionWordStyle.entries.forEach { style ->
+                    val isSelected = style == selectedStyle
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) FrameScopeColors.SelectionBlue else FrameScopeColors.InnerSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) FrameScopeColors.SelectionBlue else FrameScopeColors.BorderSubtle
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectStyle(style) }
+                            .testTag("caption_word_style_${style.name.lowercase()}")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = style.label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                ),
+                                color = if (isSelected) Color.White else FrameScopeColors.TextPrimary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -775,34 +935,29 @@ internal fun SrtOptionsCard(
 }
 
 /**
- * Caption Segments Editor mirroring exact Word View (1..5) x Visible Rows (1..5) grouping.
- * - Clean plain text lines per row inside each card
- * - NO timestamps displayed in the list
- * - NO mini bordered chips around individual words
+ * Unified Caption Segment Card — ONE continuous paragraph box.
+ * - NO separate tabs/rows/dividers per caption
+ * - NO line breaks or line gaps
+ * - NO timestamps
+ * - Inserts a space + pause emoji wherever the speaker pauses between segments
  */
 @Composable
 internal fun CaptionSegmentsEditorCard(
     segments: List<CaptionSegment>,
-    currentPositionMs: Long,
     config: CaptionConfig,
-    onSeekToMs: (Long) -> Unit,
     onAddSegment: (String) -> Unit,
-    onUpdatePageWords: (List<Pair<CaptionWordRef, String>>) -> Unit,
-    onDeletePageWords: (List<CaptionWordRef>) -> Unit
+    onReplaceParagraph: (String) -> Unit
 ) {
-    val pages = remember(segments, config.wordView, config.visibleRows) {
-        CaptionGroupingBuilder.buildPages(
+    val paragraphText = remember(segments, config.generationMode, config.wordStyle) {
+        CaptionGroupingBuilder.buildContinuousParagraph(
             segments = segments,
             config = config,
             onlyVisibleSegments = true
         )
     }
-    val activePageIndex = remember(pages, currentPositionMs) {
-        CaptionGroupingBuilder.findActivePageIndex(pages, currentPositionMs)
-    }
 
     var showAddDialog by remember { mutableStateOf(false) }
-    var editingPage by remember { mutableStateOf<CaptionGroupedPage?>(null) }
+    var showEditDialog by remember { mutableStateOf(false) }
 
     if (showAddDialog) {
         var newText by remember { mutableStateOf("") }
@@ -830,51 +985,29 @@ internal fun CaptionSegmentsEditorCard(
         )
     }
 
-    editingPage?.let { page ->
-        val flatRefs = remember(page) { page.allWords }
-        val wordInputs = remember(page) {
-            mutableStateListOf<String>().apply {
-                addAll(flatRefs.map { it.displayText })
-            }
-        }
+    if (showEditDialog) {
+        var draftText by remember(paragraphText) { mutableStateOf(paragraphText) }
         AlertDialog(
-            onDismissRequest = { editingPage = null },
+            onDismissRequest = { showEditDialog = false },
             containerColor = FrameScopeColors.BackgroundSecondary,
-            title = { Text("Edit Caption", color = FrameScopeColors.TextPrimary) },
+            title = { Text("Edit Caption Segment", color = FrameScopeColors.TextPrimary) },
             text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 340.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    flatRefs.forEachIndexed { idx, _ ->
-                        OutlinedTextField(
-                            value = wordInputs[idx],
-                            onValueChange = { wordInputs[idx] = it },
-                            singleLine = true,
-                            label = if (flatRefs.size > 1) {
-                                { Text("Word ${idx + 1}") }
-                            } else {
-                                { Text("Text") }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
+                OutlinedTextField(
+                    value = draftText,
+                    onValueChange = { draftText = it },
+                    label = { Text("Full caption text") },
+                    minLines = 3,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                )
             },
             dismissButton = {
-                TextButton(onClick = {
-                    onDeletePageWords(flatRefs)
-                    editingPage = null
-                }) { Text("Delete", color = FrameScopeColors.SpecRedText) }
+                TextButton(onClick = { showEditDialog = false }) { Text("Cancel") }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val updates = flatRefs.mapIndexed { idx, ref -> ref to wordInputs[idx] }
-                    onUpdatePageWords(updates)
-                    editingPage = null
+                    onReplaceParagraph(draftText)
+                    showEditDialog = false
                 }) { Text("Save", fontWeight = FontWeight.Bold) }
             }
         )
@@ -897,30 +1030,25 @@ internal fun CaptionSegmentsEditorCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Caption Segments (${pages.size})",
+                    text = "Caption Segment",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = FrameScopeColors.TextPrimary
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
-                            val prev = pages.getOrNull((activePageIndex - 1).coerceAtLeast(0))
-                            if (prev != null) onSeekToMs(prev.startMs)
-                        },
-                        enabled = pages.isNotEmpty() && activePageIndex > 0,
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Previous caption")
-                    }
-                    IconButton(
-                        onClick = {
-                            val next = pages.getOrNull((activePageIndex + 1).coerceAtMost(pages.lastIndex))
-                            if (next != null) onSeekToMs(next.startMs)
-                        },
-                        enabled = pages.isNotEmpty() && activePageIndex < pages.lastIndex,
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Next caption")
+                    if (paragraphText.isNotEmpty()) {
+                        IconButton(
+                            onClick = { showEditDialog = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("caption_edit_paragraph_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit caption segment",
+                                tint = FrameScopeColors.SelectionBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                     IconButton(
                         onClick = { showAddDialog = true },
@@ -928,12 +1056,16 @@ internal fun CaptionSegmentsEditorCard(
                             .minimumInteractiveComponentSize()
                             .testTag("caption_add_segment_button")
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Add caption", tint = FrameScopeColors.SelectionBlue)
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Add caption",
+                            tint = FrameScopeColors.SelectionBlue
+                        )
                     }
                 }
             }
 
-            if (pages.isEmpty()) {
+            if (paragraphText.isEmpty()) {
                 Text(
                     text = "No captions yet. Tap Generate Speech, import an .srt file, or tap + to add text.",
                     style = MaterialTheme.typography.bodySmall,
@@ -947,65 +1079,20 @@ internal fun CaptionSegmentsEditorCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
+                        .clickable { showEditDialog = true }
                         .testTag("caption_segments_unified_card")
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        pages.forEachIndexed { idx, page ->
-                            val isSelected = idx == activePageIndex
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        if (isSelected) FrameScopeColors.SelectionBlueTint.copy(alpha = 0.52f)
-                                        else Color.Transparent
-                                    )
-                                    .clickable { onSeekToMs(page.startMs) }
-                                    .padding(start = 12.dp, end = 2.dp)
-                                    .testTag("caption_page_card_$idx"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(vertical = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(0.dp)
-                                ) {
-                                    page.rows.forEach { row ->
-                                        Text(
-                                            text = row.lineText,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                lineHeight = 19.sp
-                                            ),
-                                            color = FrameScopeColors.TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { editingPage = page },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("caption_edit_page_$idx")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "Edit caption",
-                                        tint = if (isSelected) FrameScopeColors.SelectionBlue else FrameScopeColors.TextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            if (idx < pages.lastIndex) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = FrameScopeColors.BorderSubtle.copy(alpha = 0.45f)
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = paragraphText,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 22.sp
+                        ),
+                        color = FrameScopeColors.TextPrimary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 11.dp)
+                    )
                 }
             }
         }

@@ -1265,7 +1265,7 @@ private fun CutoutToolbarAction(
 }
 
 @Composable
-private fun CutoutCropExportActionCard(
+internal fun CutoutCropExportActionCard(
     exportJobs: List<CropExportJob>,
     matchingExistingJob: CropExportJob?,
     isMatchingPersistedCompleted: Boolean,

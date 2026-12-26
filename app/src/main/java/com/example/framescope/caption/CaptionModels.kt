@@ -51,12 +51,33 @@ enum class CaptionTextOutputMode(val label: String, val shortLabel: String, val 
     )
 }
 
+enum class CaptionGenerationMode(val label: String, val shortLabel: String, val description: String) {
+    TEXT_AND_NUMBERS(
+        "Text & Numbers",
+        "Text & Numbers",
+        "Clean words and numbers only"
+    ),
+    TEXT_NUMBERS_EMOJI_SYMBOL(
+        "Text, Numbers, Emoji & Symbol",
+        "Emoji & Symbol",
+        "Adds $, ?, ! and emojis directly beside matching words"
+    )
+}
+
+enum class CaptionWordStyle(val label: String, val description: String) {
+    SENTENCE_CASE("Aa aa", "First word capitalized, rest lowercase"),
+    TITLE_CASE("Aa Aa", "Every word capitalized"),
+    LOWERCASE("aa aa", "All lowercase letters"),
+    UPPERCASE("AA AA", "All uppercase letters")
+}
+
 @Serializable
 data class CaptionWord(
     val id: String = UUID.randomUUID().toString(),
     val text: String,
     val startMs: Long,
-    val endMs: Long
+    val endMs: Long,
+    val rawCueText: String = ""
 ) {
     val safeDurationMs: Long get() = (endMs - startMs).coerceAtLeast(1L)
 }
@@ -97,6 +118,8 @@ data class CaptionConfig(
     val wordView: CaptionWordView = CaptionWordView.ONE,
     val visibleRows: CaptionVisibleRows = CaptionVisibleRows.ONE,
     val textOutputMode: CaptionTextOutputMode = CaptionTextOutputMode.ENGLISH_ALPHABET,
+    val generationMode: CaptionGenerationMode = CaptionGenerationMode.TEXT_AND_NUMBERS,
+    val wordStyle: CaptionWordStyle = CaptionWordStyle.SENTENCE_CASE,
     val wordHighlighting: Boolean = true,
     val globalVisible: Boolean = true,
     val transform: CaptionTransform = CaptionTransform(),
@@ -134,7 +157,8 @@ object CaptionWordTimingBuilder {
         text: String,
         startMs: Long,
         endMs: Long,
-        stripSymbols: Boolean = true
+        stripSymbols: Boolean = true,
+        rawCueSourceText: String = ""
     ): List<CaptionWord> {
         val cleaned = if (stripSymbols) {
             CaptionTextTransformer.stripSpeechSymbols(text, keepCombiningMarks = true)
@@ -143,6 +167,12 @@ object CaptionWordTimingBuilder {
         }
         val tokens = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (tokens.isEmpty()) return emptyList()
+        val cueTokens = if (rawCueSourceText.isNotBlank()) {
+            CaptionEmojiSymbolEnhancer.cleanAsrKeepingCueSymbols(rawCueSourceText)
+                .split(Regex("\\s+"))
+                .filter { it.isNotBlank() }
+        } else emptyList()
+
         val safeStart = startMs.coerceAtLeast(0L)
         val safeEnd = endMs.coerceAtLeast(safeStart + tokens.size * 120L)
         val totalMs = (safeEnd - safeStart).coerceAtLeast(tokens.size.toLong())
@@ -159,10 +189,16 @@ object CaptionWordTimingBuilder {
             val wStart = cursor
             val wEnd = if (idx == tokens.lastIndex) safeEnd else (cursor + wordDuration).coerceAtMost(safeEnd)
             cursor = wEnd
+            val cue = when {
+                cueTokens.size == tokens.size -> cueTokens[idx]
+                idx == tokens.lastIndex && cueTokens.isNotEmpty() -> cueTokens.last()
+                else -> ""
+            }
             CaptionWord(
                 text = token,
                 startMs = wStart,
-                endMs = wEnd.coerceAtLeast(wStart + 1L)
+                endMs = wEnd.coerceAtLeast(wStart + 1L),
+                rawCueText = cue
             )
         }
     }
@@ -214,10 +250,8 @@ data class CaptionGroupedPage(
 
 /**
  * Single source of truth for grouping captions into Word View (1..5 words per row)
- * and Visible Rows (1..5 rows per card/frame).
- * Used identically by:
- *   1) CaptionCanvasRenderer (live preview + green screen MP4 export)
- *   2) CaptionSegmentsEditorCard (Caption Segments list UI)
+ * and Visible Rows (1..5 rows per card/frame), and formatting them according to
+ * [CaptionConfig.generationMode] and [CaptionConfig.wordStyle].
  */
 object CaptionGroupingBuilder {
     fun buildPages(
@@ -232,8 +266,17 @@ object CaptionGroupingBuilder {
         val flatWords = mutableListOf<CaptionWordRef>()
         for (seg in orderedSegments) {
             val segWords = seg.effectiveWords().sortedBy { it.startMs }
-            for (w in segWords) {
-                val display = w.text.trim()
+            val segFirstLower = segWords.firstOrNull()?.text?.trim()?.lowercase()?.filter { it.isLetterOrDigit() }.orEmpty()
+            segWords.forEachIndexed { idx, w ->
+                val display = CaptionEmojiSymbolEnhancer.formatWordForDisplay(
+                    wordText = w.text.trim(),
+                    rawCueText = w.rawCueText,
+                    mode = config.generationMode,
+                    wordStyle = config.wordStyle,
+                    isFirstWordInSegment = idx == 0,
+                    isLastWordInSegment = idx == segWords.lastIndex,
+                    segmentFirstWordLower = segFirstLower
+                )
                 if (display.isNotBlank()) {
                     flatWords += CaptionWordRef(
                         segmentId = seg.id,
@@ -258,11 +301,63 @@ object CaptionGroupingBuilder {
         }
     }
 
+    /**
+     * Builds ONE continuous paragraph containing every visible caption without
+     * separate cards, line breaks, or timestamps. Inserts a space + pause emoji
+     * wherever the speaker pauses between segments.
+     */
+    fun buildContinuousParagraph(
+        segments: List<CaptionSegment>,
+        config: CaptionConfig,
+        onlyVisibleSegments: Boolean = true
+    ): String {
+        val orderedSegments = segments
+            .filter { !onlyVisibleSegments || it.isVisible }
+            .sortedBy { it.startMs }
+        if (orderedSegments.isEmpty()) return ""
+
+        val sb = StringBuilder()
+        var pauseCount = 0
+        var prevEndMs: Long? = null
+
+        for (seg in orderedSegments) {
+            val segWords = seg.effectiveWords().sortedBy { it.startMs }
+            if (segWords.isEmpty()) continue
+            val segFirstLower = segWords.firstOrNull()?.text?.trim()?.lowercase()?.filter { it.isLetterOrDigit() }.orEmpty()
+            val formattedWords = segWords.mapIndexedNotNull { idx, w ->
+                CaptionEmojiSymbolEnhancer.formatWordForDisplay(
+                    wordText = w.text.trim(),
+                    rawCueText = w.rawCueText,
+                    mode = config.generationMode,
+                    wordStyle = config.wordStyle,
+                    isFirstWordInSegment = idx == 0,
+                    isLastWordInSegment = idx == segWords.lastIndex,
+                    segmentFirstWordLower = segFirstLower
+                ).takeIf { it.isNotBlank() }
+            }
+            if (formattedWords.isEmpty()) continue
+
+            if (sb.isNotEmpty()) {
+                val gapMs = prevEndMs?.let { seg.startMs - it } ?: 0L
+                // Speaker paused between segments -> insert a space + emoji
+                if (gapMs >= 0L) {
+                    sb.append(' ')
+                    sb.append(CaptionEmojiSymbolEnhancer.pauseEmoji(pauseCount++))
+                    sb.append(' ')
+                } else {
+                    sb.append(' ')
+                }
+            }
+            sb.append(formattedWords.joinToString(" "))
+            prevEndMs = seg.endMs
+        }
+        return sb.toString().trim()
+    }
+
     fun findActivePageIndex(pages: List<CaptionGroupedPage>, positionMs: Long): Int {
         if (pages.isEmpty()) return -1
         val exact = pages.indexOfFirst { positionMs in it.startMs..it.endMs }
         if (exact >= 0) return exact
-        // Nearest preceding page if between gaps
         val lastBefore = pages.indexOfLast { it.startMs <= positionMs }
         return if (lastBefore >= 0) lastBefore else 0
     }

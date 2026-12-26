@@ -147,7 +147,13 @@ class CaptionAsrEngine(private val context: Context) {
                         if (cleanText.isEmpty()) continue
                         val sMs = seg.startMs.coerceIn(0L, extracted.durationMs)
                         val eMs = seg.endMs.coerceIn(sMs + 180L, extracted.durationMs.coerceAtLeast(sMs + 180L))
-                        val words = CaptionWordTimingBuilder.distributeWords(cleanText, sMs, eMs, stripSymbols = true)
+                        val words = CaptionWordTimingBuilder.distributeWords(
+                            text = cleanText,
+                            startMs = sMs,
+                            endMs = eMs,
+                            stripSymbols = true,
+                            rawCueSourceText = seg.text
+                        )
                         if (words.isNotEmpty()) {
                             builtSegments += CaptionSegment(
                                 text = cleanText,
@@ -167,7 +173,13 @@ class CaptionAsrEngine(private val context: Context) {
                             text = cleanAll,
                             startMs = 0L,
                             endMs = eMs,
-                            words = CaptionWordTimingBuilder.distributeWords(cleanAll, 0L, eMs, stripSymbols = true),
+                            words = CaptionWordTimingBuilder.distributeWords(
+                                text = cleanAll,
+                                startMs = 0L,
+                                endMs = eMs,
+                                stripSymbols = true,
+                                rawCueSourceText = result.text
+                            ),
                             isVisible = true,
                             detectedLanguage = "en"
                         )
