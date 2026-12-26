@@ -47,19 +47,13 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.CropFree
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -80,7 +74,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -93,8 +86,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.framescope.R
-import com.example.framescope.crop.CropExportJob
-import com.example.framescope.crop.CropExportJobStatus
 import com.example.framescope.crop.CropProjectRecord
 import com.example.framescope.crop.formatAudioChannelLabel
 import com.example.framescope.crop.formatMetadataBitrate
@@ -103,7 +94,6 @@ import com.example.framescope.crop.rememberVideoMetadataDetails
 import com.example.framescope.ui.components.AeroGlassBackground
 import com.example.framescope.ui.components.FloatingInfoItemRow
 import com.example.framescope.ui.components.FloatingPassThroughInfoContainer
-import com.example.framescope.ui.components.NeumorphicGlassCard
 import com.example.framescope.ui.components.NeumorphicIconButton
 import com.example.framescope.ui.theme.FrameScopeColors
 import java.io.File
@@ -129,6 +119,7 @@ fun CaptionToolScreen(
 
     var activeFloatingSlider by remember { mutableStateOf(ActiveFloatingCaptionSlider.NONE) }
     var showMediaInfoOverlay by remember { mutableStateOf(false) }
+    var showLanguageDrawer by remember { mutableStateOf(false) }
     var showProjectSettingsDialog by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<CropProjectRecord?>(null) }
     var viewingProjectInfo by remember { mutableStateOf<CropProjectRecord?>(null) }
@@ -227,7 +218,7 @@ fun CaptionToolScreen(
         onDispose { viewModel.saveProjectOnExit() }
     }
 
-    BackHandler(enabled = !state.showImportPanel && state.media != null) {
+    BackHandler(enabled = !showLanguageDrawer && !state.showImportPanel && state.media != null) {
         viewModel.openImportPanel()
     }
 
@@ -294,24 +285,25 @@ fun CaptionToolScreen(
 
     val isWorkspaceVisible = state.media != null && !state.showImportPanel
 
-    AeroGlassBackground {
-        FloatingPassThroughInfoContainer(
-            visible = showMediaInfoOverlay && isWorkspaceVisible && state.media != null,
-            onDismiss = { showMediaInfoOverlay = false },
-            overlayTestTag = "caption_media_info_overlay",
-            overlayPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 86.dp, bottom = 20.dp),
-            overlayAlignment = Alignment.Center,
-            maxOverlayHeightFraction = 0.68f,
-            infoContent = {
-                val activeMedia = state.media
-                if (activeMedia != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FloatingInfoItemRow("Canvas", "Free / Original (${activeMedia.displayWidth}×${activeMedia.displayHeight})")
-                        FloatingInfoItemRow("Export", "Solid Green Screen (#00FF00) MP4")
-                        FloatingInfoItemRow("Model", state.modelSnapshot.selectedModel?.displayName ?: "Not imported")
-                        FloatingInfoItemRow("Default Lang", "English (fixed default)")
-                        FloatingInfoItemRow("Codec", mapVideoCodecLabel(activeMedia.sourceVideoMime))
-                        FloatingInfoItemRow("Bitrate", formatMetadataBitrate(activeMedia.originalBitrateBps))
+    Box(modifier = Modifier.fillMaxSize()) {
+        AeroGlassBackground {
+            FloatingPassThroughInfoContainer(
+                visible = showMediaInfoOverlay && isWorkspaceVisible && state.media != null,
+                onDismiss = { showMediaInfoOverlay = false },
+                overlayTestTag = "caption_media_info_overlay",
+                overlayPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 86.dp, bottom = 20.dp),
+                overlayAlignment = Alignment.Center,
+                maxOverlayHeightFraction = 0.68f,
+                infoContent = {
+                    val activeMedia = state.media
+                    if (activeMedia != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FloatingInfoItemRow("Canvas", "Free / Original (${activeMedia.displayWidth}×${activeMedia.displayHeight})")
+                            FloatingInfoItemRow("Export", "Solid Green Screen (#00FF00) MP4")
+                            FloatingInfoItemRow("Model", state.modelSnapshot.selectedModel?.displayName ?: "Not imported")
+                            FloatingInfoItemRow("Language", state.config.outputLanguageName)
+                            FloatingInfoItemRow("Codec", mapVideoCodecLabel(activeMedia.sourceVideoMime))
+                            FloatingInfoItemRow("Bitrate", formatMetadataBitrate(activeMedia.originalBitrateBps))
                         FloatingInfoItemRow(
                             "Audio",
                             formatAudioChannelLabel(
@@ -501,16 +493,6 @@ fun CaptionToolScreen(
 
                             val media = state.media
                             if (media != null && !state.showImportPanel) {
-                                // Prominent top-level Generate Speech action bar (immediately visible above canvas)
-                                TopGenerateSpeechBar(
-                                    isRecognizing = state.isRecognizing,
-                                    progress = state.recognitionProgress,
-                                    statusText = state.recognitionStatus,
-                                    segmentCount = state.segments.size,
-                                    onGenerateSpeech = ::triggerSpeechWithPermission,
-                                    onCancel = viewModel::cancelSpeechRecognition
-                                )
-
                                 // Interactive Free-Aspect Workspace Canvas (touch drag + pinch zoom!)
                                 // NO Canvas aspect ratio selector panel!
                                 Box(
@@ -726,30 +708,36 @@ fun CaptionToolScreen(
                                     onRemoveModel = viewModel::removeModel
                                 )
 
-                                // 2. Speech Recognition Status & Diagnostics
-                                SpeechRecognitionCard(
+                                // 2. Combined Generate Speech & Export Green Screen MP4 Card
+                                SpeechAndExportCard(
                                     isRecognizing = state.isRecognizing,
                                     progress = state.recognitionProgress,
                                     statusText = state.recognitionStatus,
                                     engineNote = state.lastEngineNote,
-                                    detectedLanguage = state.detectedLanguage,
-                                    onStart = ::triggerSpeechWithPermission,
-                                    onCancel = viewModel::cancelSpeechRecognition
+                                    outputWidth = state.outputWidth,
+                                    outputHeight = state.outputHeight,
+                                    exportJobs = state.exportJobs,
+                                    onStartSpeech = ::triggerSpeechWithPermission,
+                                    onCancelSpeech = viewModel::cancelSpeechRecognition,
+                                    onExportGreenScreen = viewModel::startGreenScreenExport,
+                                    onCancelExport = viewModel::cancelExportJob,
+                                    onDismissExport = viewModel::dismissExportJob,
+                                    onOpenExportedVideo = onPlayVideo
                                 )
 
-                                // 3. Text Output Options (No Translation)
-                                TextOutputOptionsCard(
-                                    selected = state.config.textOutputMode,
-                                    onSelect = viewModel::selectTextOutputMode
+                                // 3. Choose Language Row (opens right-aligned floating searchable drawer)
+                                ChooseLanguageCard(
+                                    selectedLanguageName = state.config.outputLanguageName,
+                                    onOpenDrawer = { showLanguageDrawer = true }
                                 )
 
-                                // 5. Exactly 6 Animation Styles
+                                // 4. Exactly 6 Animation Styles
                                 AnimationStyleCard(
                                     selected = state.config.animationStyle,
                                     onSelect = viewModel::selectAnimationStyle
                                 )
 
-                                // 6 & 7. Word View & Visible Rows (Independent)
+                                // 5. Word View (1..5) & Fixed Visible Rows (1..5)
                                 WordViewAndRowsCard(
                                     wordView = state.config.wordView,
                                     visibleRows = state.config.visibleRows,
@@ -757,22 +745,7 @@ fun CaptionToolScreen(
                                     onSelectVisibleRows = viewModel::selectVisibleRows
                                 )
 
-                                // Display, Visibility, Highlighting & Transform Controls (white text, no background)
-                                CaptionDisplayControlsCard(
-                                    config = state.config,
-                                    onToggleVisible = viewModel::toggleGlobalCaptionVisibility,
-                                    onToggleHighlight = viewModel::toggleWordHighlighting,
-                                    onScaleChange = { nextScale ->
-                                        viewModel.updateCaptionTransform(
-                                            state.config.transform.offsetX,
-                                            state.config.transform.offsetY,
-                                            nextScale
-                                        )
-                                    },
-                                    onResetTransform = viewModel::resetCaptionTransform
-                                )
-
-                                // 8. SRT Import & Download
+                                // 6. SRT Import & Download
                                 SrtOptionsCard(
                                     segmentCount = state.segments.size,
                                     onImportSrt = {
@@ -801,31 +774,15 @@ fun CaptionToolScreen(
                                     }
                                 )
 
-                                // 4. Caption Segments & Individual Word Editor
+                                // 7. Caption Segments (mirrors Word View x Visible Rows; no timestamps, no mini word chips)
                                 CaptionSegmentsEditorCard(
                                     segments = state.segments,
-                                    activeSegmentIndex = state.activeSegmentIndex,
+                                    currentPositionMs = state.currentVideoPositionMs,
                                     config = state.config,
-                                    onPrevSegment = { viewModel.navigateSegment(-1) },
-                                    onNextSegment = { viewModel.navigateSegment(1) },
-                                    onSelectSegment = viewModel::selectAndJumpToSegment,
-                                    onToggleSegmentVisibility = viewModel::toggleSegmentVisibility,
+                                    onSeekToMs = viewModel::seekVideo,
                                     onAddSegment = viewModel::addCaptionSegmentAtPlayhead,
-                                    onUpdateSegment = viewModel::updateSegment,
-                                    onDeleteSegment = viewModel::deleteSegment,
-                                    onUpdateWord = viewModel::updateIndividualWord,
-                                    onDeleteWord = viewModel::deleteIndividualWord
-                                )
-
-                                // Solid #00FF00 Green Screen Caption MP4 Export Card
-                                CaptionGreenScreenExportCard(
-                                    outputWidth = state.outputWidth,
-                                    outputHeight = state.outputHeight,
-                                    exportJobs = state.exportJobs,
-                                    onExport = viewModel::startGreenScreenExport,
-                                    onCancel = viewModel::cancelExportJob,
-                                    onDismiss = viewModel::dismissExportJob,
-                                    onOpenVideo = onPlayVideo
+                                    onUpdatePageWords = viewModel::updateGroupedPageWords,
+                                    onDeletePageWords = viewModel::deleteGroupedPageWords
                                 )
 
                                 Spacer(modifier = Modifier.height(10.dp))
@@ -835,6 +792,16 @@ fun CaptionToolScreen(
                 }
             }
         }
+        }
+
+        // Right-aligned floating vertical searchable Language Picker Drawer
+        // Closes ONLY when tapping the left gap/scrim or pressing Back
+        LanguagePickerFloatingDrawer(
+            visible = showLanguageDrawer,
+            selectedLanguageCode = state.config.outputLanguageCode,
+            onSelectLanguage = viewModel::selectOutputLanguage,
+            onDismiss = { showLanguageDrawer = false }
+        )
     }
 }
 
@@ -894,129 +861,6 @@ private fun CaptionWorkspaceTopToolbar(
 }
 
 @Composable
-private fun TopGenerateSpeechBar(
-    isRecognizing: Boolean,
-    progress: Float,
-    statusText: String,
-    segmentCount: Int,
-    onGenerateSpeech: () -> Unit,
-    onCancel: () -> Unit
-) {
-    NeumorphicGlassCard(
-        cornerRadius = 16.dp,
-        elevation = 4.dp,
-        accentBorder = if (isRecognizing) FrameScopeColors.SelectionBlue else null,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("caption_top_generate_speech_bar")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (isRecognizing) {
-                val pct = (progress * 100f).toInt().coerceIn(0, 100)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CircularProgressIndicator(
-                        color = FrameScopeColors.SelectionBlue,
-                        strokeWidth = 2.2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = statusText.ifBlank { "Generating speech…" },
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = FrameScopeColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        LinearProgressIndicator(
-                            progress = { progress.coerceIn(0f, 1f) },
-                            color = FrameScopeColors.SelectionBlue,
-                            trackColor = FrameScopeColors.InsetTrack,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp)
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(50))
-                        )
-                    }
-                    Text(
-                        text = "$pct%",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFeatureSettings = "tnum",
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = FrameScopeColors.SelectionBlue
-                    )
-                    IconButton(
-                        onClick = onCancel,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("caption_top_cancel_speech_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Cancel speech generation",
-                            tint = FrameScopeColors.SpecRedText,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = onGenerateSpeech,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = FrameScopeColors.SelectionBlue),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .testTag("caption_top_generate_speech_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Generate Speech",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                        )
-                    }
-                    if (segmentCount > 0) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = FrameScopeColors.ReadyGreenBg,
-                            border = BorderStroke(1.dp, FrameScopeColors.ReadyGreen.copy(alpha = 0.6f))
-                        ) {
-                            Text(
-                                text = "$segmentCount ready",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = FrameScopeColors.ReadyGreen,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun CaptionToolbarAction(
     label: String,
     icon: ImageVector,
@@ -1052,128 +896,4 @@ private fun CaptionToolbarAction(
     }
 }
 
-@Composable
-private fun CaptionGreenScreenExportCard(
-    outputWidth: Int,
-    outputHeight: Int,
-    exportJobs: List<CropExportJob>,
-    onExport: () -> Unit,
-    onCancel: (String) -> Unit,
-    onDismiss: (String) -> Unit,
-    onOpenVideo: (String) -> Unit
-) {
-    NeumorphicGlassCard(
-        cornerRadius = 18.dp,
-        elevation = 5.dp,
-        modifier = Modifier.testTag("caption_export_card")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
-            Text(
-                text = "Exports ONLY solid #00FF00 green screen with animated captions (original video is excluded).",
-                style = MaterialTheme.typography.labelSmall,
-                color = FrameScopeColors.ReadyGreen
-            )
-            Button(
-                onClick = onExport,
-                shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(containerColor = FrameScopeColors.SelectionBlue),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .shadow(8.dp, RoundedCornerShape(50), ambientColor = FrameScopeColors.SelectionBlue.copy(alpha = 0.4f))
-                    .testTag("caption_export_button")
-            ) {
-                Icon(Icons.Rounded.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Export Green Screen MP4 (${outputWidth}×${outputHeight})",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                )
-            }
 
-            exportJobs.forEach { job ->
-                val pct = (job.progress * 100f).toInt().coerceIn(0, 100)
-                val color = when (job.status) {
-                    CropExportJobStatus.COMPLETED -> FrameScopeColors.ReadyGreen
-                    CropExportJobStatus.FAILED -> FrameScopeColors.SpecRedText
-                    CropExportJobStatus.RUNNING -> FrameScopeColors.SelectionBlue
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = FrameScopeColors.InnerSurface,
-                    border = BorderStroke(1.dp, color.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = job.statusText,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = FrameScopeColors.TextPrimary,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "$pct%",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = color
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { job.progress.coerceIn(0f, 1f) },
-                            color = color,
-                            trackColor = FrameScopeColors.InsetTrack,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(50))
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            when (job.status) {
-                                CropExportJobStatus.RUNNING -> {
-                                    TextButton(onClick = { onCancel(job.jobId) }) {
-                                        Text("Cancel", color = FrameScopeColors.SpecRedText)
-                                    }
-                                }
-                                CropExportJobStatus.COMPLETED -> {
-                                    val path = job.outputPath
-                                    if (path != null) {
-                                        TextButton(onClick = { onOpenVideo(path) }) {
-                                            Text("Open", color = FrameScopeColors.ReadyGreen, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    TextButton(onClick = { onDismiss(job.jobId) }) {
-                                        Text("Dismiss")
-                                    }
-                                }
-                                CropExportJobStatus.FAILED -> {
-                                    TextButton(onClick = { onDismiss(job.jobId) }) {
-                                        Text("Dismiss")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}

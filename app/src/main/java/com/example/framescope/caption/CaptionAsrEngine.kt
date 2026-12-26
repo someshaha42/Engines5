@@ -74,6 +74,7 @@ class CaptionAsrEngine(private val context: Context) {
     suspend fun recognizeVideoSpeech(
         sourceUri: Uri,
         modelInfo: WhisperModelInfo?,
+        preferredLanguageCode: String = "en",
         onProgress: (CaptionAsrProgress.Running) -> Unit
     ): CaptionAsrProgress {
         var extracted: ExtractedSpeechAudio? = null
@@ -124,14 +125,16 @@ class CaptionAsrEngine(private val context: Context) {
 
                 if (!coroutineContext.isActive) return CaptionAsrProgress.Cancelled()
 
+                val whisperLang = if (modelInfo.englishOnly) "en" else preferredLanguageCode.lowercase(Locale.US).ifBlank { "en" }
+                val langLabel = CaptionLanguages.findByCode(whisperLang).name
                 val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-                onProgress(CaptionAsrProgress.Running(0.72f, "Transcribing offline with Whisper (${modelInfo.modelTier})…"))
+                onProgress(CaptionAsrProgress.Running(0.72f, "Transcribing offline with Whisper (${modelInfo.modelTier} • $langLabel)…"))
 
                 val result = Whisper.transcribe(
                     model = whisperModel,
                     audioPath = outWav.absolutePath,
                     config = WhisperConfig(
-                        language = "en",
+                        language = whisperLang,
                         translate = false,
                         threads = threads,
                         printTimestamps = true
@@ -155,7 +158,7 @@ class CaptionAsrEngine(private val context: Context) {
                                 endMs = eMs,
                                 words = words,
                                 isVisible = true,
-                                detectedLanguage = "en"
+                                detectedLanguage = whisperLang
                             )
                         }
                     }
@@ -169,14 +172,14 @@ class CaptionAsrEngine(private val context: Context) {
                             endMs = eMs,
                             words = CaptionWordTimingBuilder.distributeWords(cleanAll, 0L, eMs),
                             isVisible = true,
-                            detectedLanguage = "en"
+                            detectedLanguage = whisperLang
                         )
                     }
                 }
 
                 if (builtSegments.isEmpty()) {
                     return CaptionAsrProgress.Unavailable(
-                        message = "Whisper scanned ${extracted.durationMs / 1000}s audio but detected no English speech.",
+                        message = "Whisper scanned ${extracted.durationMs / 1000}s audio but detected no $langLabel speech.",
                         speechIntervalsMs = extracted.speechIntervalsMs
                     )
                 }
@@ -185,9 +188,9 @@ class CaptionAsrEngine(private val context: Context) {
                 onProgress(CaptionAsrProgress.Running(1f, "Generated ${builtSegments.size} caption segment(s)."))
                 return CaptionAsrProgress.Completed(
                     segments = builtSegments.sortedBy { it.startMs },
-                    detectedLanguage = "en",
+                    detectedLanguage = whisperLang,
                     engineName = modelInfo.displayName,
-                    note = "Offline whisper.cpp (${modelInfo.modelTier} ${modelInfo.quantization}) • English • ${String.format(Locale.US, "%.1f", secs)}s"
+                    note = "Offline whisper.cpp (${modelInfo.modelTier} ${modelInfo.quantization}) • $langLabel • ${String.format(Locale.US, "%.1f", secs)}s"
                 )
             }
 
@@ -218,7 +221,9 @@ class CaptionAsrEngine(private val context: Context) {
                 )
             }
 
-            val englishLocale = resolveBestEnglishLocale()
+            val effectiveLangCode = preferredLanguageCode.lowercase(Locale.US).ifBlank { "en" }
+            val selectedLocale = resolveBestLocale(effectiveLangCode)
+            val selectedLangName = CaptionLanguages.findByCode(effectiveLangCode).name
             var chosenSegments: List<RawSegment> = emptyList()
             var usedBackendLabel: String? = null
             var lastErrorCode: Int? = null
@@ -228,16 +233,16 @@ class CaptionAsrEngine(private val context: Context) {
                 if (!coroutineContext.isActive) return CaptionAsrProgress.Cancelled()
 
                 if (idx > 0) {
-                    onProgress(CaptionAsrProgress.Running(0.62f, "Retrying with ${backend.label} ($englishLocale)…"))
+                    onProgress(CaptionAsrProgress.Running(0.62f, "Retrying with ${backend.label} ($selectedLocale)…"))
                     delay(1_200L)
                 } else {
-                    onProgress(CaptionAsrProgress.Running(0.55f, "Generating English speech ($englishLocale)…"))
+                    onProgress(CaptionAsrProgress.Running(0.55f, "Generating $selectedLangName speech ($selectedLocale)…"))
                 }
 
                 val outcome = runSingleSegmentedSession(
                     pcmFile = extracted.pcmFile,
                     audioDurationMs = extracted.durationMs,
-                    languageTag = englishLocale,
+                    languageTag = selectedLocale,
                     backend = backend,
                     onSegmentProgress = { segCount ->
                         val frac = (0.56f + (segCount * 0.04f)).coerceAtMost(0.94f)
@@ -293,12 +298,13 @@ class CaptionAsrEngine(private val context: Context) {
             val finalSegments = alignSegmentsToTimeline(
                 rawSegments = chosenSegments,
                 speechIntervalsMs = extracted.speechIntervalsMs,
-                totalDurationMs = extracted.durationMs
+                totalDurationMs = extracted.durationMs,
+                languageCode = effectiveLangCode
             )
 
             if (finalSegments.isEmpty()) {
                 return CaptionAsrProgress.Unavailable(
-                    message = "No clean English words were detected.",
+                    message = "No clean $selectedLangName words were detected.",
                     speechIntervalsMs = extracted.speechIntervalsMs
                 )
             }
@@ -307,9 +313,9 @@ class CaptionAsrEngine(private val context: Context) {
             val label = usedBackendLabel ?: "Android SpeechRecognizer"
             CaptionAsrProgress.Completed(
                 segments = finalSegments,
-                detectedLanguage = "en",
+                detectedLanguage = effectiveLangCode,
                 engineName = label,
-                note = "Generated via $label ($englishLocale) • No symbols"
+                note = "Generated via $label ($selectedLocale) • No symbols"
             )
         } catch (_: CancellationException) {
             CaptionAsrProgress.Cancelled()
@@ -322,25 +328,27 @@ class CaptionAsrEngine(private val context: Context) {
     }
 
     /**
-     * Automatically selects the best available English locale with strict priority:
-     *   1) en-US
-     *   2) en
-     *   3) en-GB
-     *   4) Any installed en-* locale
-     * Never exposes a language picker in the UI.
+     * Resolves the best available BCP-47 locale for the selected language code.
+     * For English ("en"), keeps strict priority: en-US -> en -> en-GB -> any en-*.
      */
-    private fun resolveBestEnglishLocale(): String {
+    private fun resolveBestLocale(languageCode: String): String {
+        val code = languageCode.lowercase(Locale.US).ifBlank { "en" }
         val availableTags = Locale.getAvailableLocales()
-            .filter { it.language.equals("en", ignoreCase = true) }
+            .filter { it.language.equals(code, ignoreCase = true) }
             .map { it.toLanguageTag() }
             .toSet()
 
-        return when {
-            availableTags.any { it.equals("en-US", ignoreCase = true) } -> "en-US"
-            availableTags.any { it.equals("en", ignoreCase = true) } -> "en"
-            availableTags.any { it.equals("en-GB", ignoreCase = true) } -> "en-GB"
-            else -> availableTags.firstOrNull() ?: "en-US"
+        if (code == "en") {
+            return when {
+                availableTags.any { it.equals("en-US", ignoreCase = true) } -> "en-US"
+                availableTags.any { it.equals("en", ignoreCase = true) } -> "en"
+                availableTags.any { it.equals("en-GB", ignoreCase = true) } -> "en-GB"
+                else -> availableTags.firstOrNull() ?: "en-US"
+            }
         }
+        return availableTags.firstOrNull { it.contains('-') }
+            ?: availableTags.firstOrNull()
+            ?: code
     }
 
     private fun cleanWhisperText(raw: String): String {
@@ -579,7 +587,8 @@ class CaptionAsrEngine(private val context: Context) {
     private fun alignSegmentsToTimeline(
         rawSegments: List<RawSegment>,
         speechIntervalsMs: List<Pair<Long, Long>>,
-        totalDurationMs: Long
+        totalDurationMs: Long,
+        languageCode: String = "en"
     ): List<CaptionSegment> {
         val safeTotal = totalDurationMs.coerceAtLeast(500L)
 
@@ -596,7 +605,7 @@ class CaptionAsrEngine(private val context: Context) {
                     endMs = endMs,
                     words = seg.words,
                     isVisible = true,
-                    detectedLanguage = "en"
+                    detectedLanguage = languageCode
                 )
             }.sortedBy { it.startMs }
         }
@@ -611,7 +620,7 @@ class CaptionAsrEngine(private val context: Context) {
                     endMs = safeEnd,
                     words = CaptionWordTimingBuilder.distributeWords(seg.text, sMs, safeEnd),
                     isVisible = true,
-                    detectedLanguage = "en"
+                    detectedLanguage = languageCode
                 )
             }
         }
@@ -639,7 +648,7 @@ class CaptionAsrEngine(private val context: Context) {
                 endMs = endMs,
                 words = CaptionWordTimingBuilder.distributeWords(seg.text, startMs, endMs),
                 isVisible = true,
-                detectedLanguage = "en"
+                detectedLanguage = languageCode
             )
         }
     }

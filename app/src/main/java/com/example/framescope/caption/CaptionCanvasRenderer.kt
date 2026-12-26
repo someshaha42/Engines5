@@ -62,60 +62,58 @@ object CaptionCanvasRenderer {
         positionMs: Long,
         config: CaptionConfig
     ): List<RenderCaptionRow> {
-        if (!config.globalVisible || segments.isEmpty()) return emptyList()
+        if (segments.isEmpty()) return emptyList()
 
-        val activeSegment = segments.firstOrNull { seg ->
-            seg.isVisible && positionMs in seg.startMs..seg.endMs
-        } ?: return emptyList()
+        // Only show captions during active visible segments so long silences stay clear
+        if (!hasVisibleSegmentAt(segments, positionMs)) return emptyList()
 
-        val rawWords = activeSegment.effectiveWords()
-        if (rawWords.isEmpty()) return emptyList()
+        val pages = CaptionGroupingBuilder.buildPages(
+            segments = segments,
+            config = config,
+            onlyVisibleSegments = true
+        )
+        if (pages.isEmpty()) return emptyList()
 
-        val transformedWords = rawWords.mapNotNull { w ->
-            val outText = CaptionTextTransformer.transform(
-                text = w.text,
-                mode = config.textOutputMode,
-                languageCode = activeSegment.detectedLanguage
-            )
-            if (outText.isBlank()) null else w.copy(text = outText)
-        }
-        if (transformedWords.isEmpty()) return emptyList()
+        val activePageIdx = CaptionGroupingBuilder.findActivePageIndex(pages, positionMs)
+        val activePage = pages.getOrNull(activePageIdx) ?: return emptyList()
+        val pageWords = activePage.allWords
+        if (pageWords.isEmpty()) return emptyList()
 
-        // Determine active word index synchronized to actual word timestamps
-        val activeWordIndex = transformedWords.indexOfFirst { positionMs in it.startMs..it.endMs }
+        // Find active word inside this page synchronized to actual word timestamps
+        val activeFlatWordIdx = pageWords.indexOfFirst { positionMs in it.word.startMs..it.word.endMs }
             .let { idx ->
                 when {
                     idx >= 0 -> idx
-                    positionMs < transformedWords.first().startMs -> 0
-                    else -> transformedWords.lastIndex
+                    positionMs < pageWords.first().word.startMs -> 0
+                    else -> {
+                        val lastStarted = pageWords.indexOfLast { it.word.startMs <= positionMs }
+                        if (lastStarted >= 0) lastStarted else pageWords.lastIndex
+                    }
                 }
             }
 
-        val maxWordsPerWindow = config.wordView.maxWordsPerWindow
-        val windows: List<List<Int>> = if (maxWordsPerWindow >= transformedWords.size) {
-            listOf(transformedWords.indices.toList())
-        } else {
-            transformedWords.indices.chunked(maxWordsPerWindow)
+        var cursor = 0
+        val activeRowIdx = run {
+            var found = 0
+            for ((rIdx, row) in activePage.rows.withIndex()) {
+                val rangeEnd = cursor + row.words.size - 1
+                if (activeFlatWordIdx in cursor..rangeEnd) {
+                    found = rIdx
+                    break
+                }
+                cursor += row.words.size
+            }
+            found
         }
-
-        val activeWindowIndex = windows.indexOfFirst { activeWordIndex in it }.coerceAtLeast(0)
-        val rowCount = config.visibleRows.rowCount
-
-        val startWin = if (rowCount == 1) {
-            activeWindowIndex
-        } else {
-            // Show up to 3 rows centered around the active window independently of Word View
-            (activeWindowIndex - 1).coerceIn(0, (windows.size - rowCount).coerceAtLeast(0))
-        }
-        val endWin = (startWin + rowCount - 1).coerceAtMost(windows.lastIndex)
 
         val rows = mutableListOf<RenderCaptionRow>()
-        for (wIdx in startWin..endWin) {
-            val indices = windows[wIdx]
-            val tokens = indices.map { wordIdx ->
-                val word = transformedWords[wordIdx]
-                val isActive = wordIdx == activeWordIndex
-                val isPast = wordIdx < activeWordIndex
+        var flatCursor = 0
+        activePage.rows.forEachIndexed { rIdx, row ->
+            val tokens = row.words.map { wordRef ->
+                val wordIdx = flatCursor++
+                val word = wordRef.word
+                val isActive = wordIdx == activeFlatWordIdx
+                val isPast = wordIdx < activeFlatWordIdx
                 val dur = (word.endMs - word.startMs).coerceAtLeast(1L).toFloat()
                 val progress = when {
                     isPast -> 1f
@@ -124,7 +122,7 @@ object CaptionCanvasRenderer {
                     else -> ((positionMs - word.startMs).toFloat() / dur).coerceIn(0f, 1f)
                 }
                 RenderWordToken(
-                    displayText = word.text,
+                    displayText = wordRef.displayText,
                     startMs = word.startMs,
                     endMs = word.endMs,
                     isActive = isActive,
@@ -134,7 +132,7 @@ object CaptionCanvasRenderer {
             }
             rows += RenderCaptionRow(
                 words = tokens,
-                rowOffsetFromActive = wIdx - activeWindowIndex
+                rowOffsetFromActive = rIdx - activeRowIdx
             )
         }
         return rows
@@ -142,7 +140,10 @@ object CaptionCanvasRenderer {
 
     /**
      * Renders the animated caption frame onto [canvas].
-     * When [fillSolidGreenBackground] is true, paints solid #00FF00 first (used for export and Green Screen preview).
+     * Guarantees:
+     *   1) Row count is STRICTLY fixed to config.visibleRows.rowCount (NEVER wraps onto extra lines on zoom).
+     *   2) Caption text and guide rect stay STRICTLY inside canvas boundaries at every drag offset and zoom level.
+     *   3) Text is permanently pure white (#FFFFFF) with NO background pill/box.
      */
     fun drawFrame(
         canvas: Canvas,
@@ -158,54 +159,111 @@ object CaptionCanvasRenderer {
             canvas.drawColor(SOLID_GREEN_COLOR)
         }
 
+        if (width <= 2 || height <= 2) return
+
         val rows = computeVisibleRows(segments, positionMs, config)
         if (rows.isEmpty()) return
 
         val baseDim = min(width, height).toFloat().coerceAtLeast(120f)
-        val userScale = config.transform.scale.coerceIn(0.4f, 3.2f)
-        val baseFontPx = (baseDim * (config.fontSizeSp / 340f)).coerceIn(14f, baseDim * 0.22f) * userScale
+        val userScale = config.transform.scale.coerceIn(0.45f, 3.0f)
+        val requestedFontPx = (baseDim * (config.fontSizeSp / 340f)).coerceIn(14f, baseDim * 0.22f) * userScale
+
+        // Account for animation overshoot (Pop 1.16x, Expanding ~1.12x with letterSpacing, Stacked 1.06x)
+        val animScaleMarginX = when (config.animationStyle) {
+            CaptionAnimationStyle.POP -> 1.18f
+            CaptionAnimationStyle.EXPANDING -> 1.18f
+            CaptionAnimationStyle.STACKED -> 1.08f
+            CaptionAnimationStyle.NORMAL -> 1.06f
+            else -> 1.04f
+        }
+        val animScaleMarginY = when (config.animationStyle) {
+            CaptionAnimationStyle.POP -> 1.18f
+            CaptionAnimationStyle.STACKED -> 1.28f
+            CaptionAnimationStyle.EXPANDING -> 1.08f
+            else -> 1.06f
+        }
+
+        val safeMarginX = max(8f, width * 0.04f)
+        val safeMarginY = max(8f, height * 0.04f)
+        val maxAllowedW = (width - safeMarginX * 2f).coerceAtLeast(24f)
+        val maxAllowedH = (height - safeMarginY * 2f).coerceAtLeast(24f)
+
+        // First measure strictly 1 line per row (NO line wrapping ever!)
+        textPaint.letterSpacing = 0f
+        textPaint.textSize = requestedFontPx
+        val rawSpaceW = textPaint.measureText(" ")
+        var rawMaxLineW = 0f
+        for (row in rows) {
+            val lw = row.words.sumOf { textPaint.measureText(it.displayText).toDouble() }.toFloat() +
+                rawSpaceW * (row.words.size - 1).coerceAtLeast(0)
+            if (lw > rawMaxLineW) rawMaxLineW = lw
+        }
+        val rawStrokePad = max(2f, requestedFontPx * 0.14f)
+        val rawGuidePadX = if (drawBoundsGuide) requestedFontPx * 0.50f else 0f
+        val rawGuidePadY = if (drawBoundsGuide) requestedFontPx * 0.28f else 0f
+        val rawLineH = requestedFontPx * 1.32f
+        val rawTotalW = rawMaxLineW * animScaleMarginX + rawStrokePad * 2f + rawGuidePadX * 2f
+        val rawTotalH = rows.size * rawLineH * animScaleMarginY + rawStrokePad * 2f + rawGuidePadY * 2f
+
+        val fitScaleW = if (rawTotalW > 1f) maxAllowedW / rawTotalW else 1f
+        val fitScaleH = if (rawTotalH > 1f) maxAllowedH / rawTotalH else 1f
+        val fitScale = min(1f, min(fitScaleW, fitScaleH)).coerceIn(0.08f, 1f)
+
+        val baseFontPx = (requestedFontPx * fitScale).coerceAtLeast(6f)
 
         textPaint.textSize = baseFontPx
         strokePaint.textSize = baseFontPx
-        strokePaint.strokeWidth = max(2f, baseFontPx * 0.14f)
+        strokePaint.strokeWidth = max(1.5f, baseFontPx * 0.14f)
         strokePaint.color = Color.argb(225, 10, 14, 24)
 
         val spaceWidth = textPaint.measureText(" ")
         val lineHeight = baseFontPx * 1.32f
-        val maxContentWidth = width * 0.88f
 
-        // Compute wrapped lines if a single row exceeds canvas width
         data class LaidOutToken(
             val token: RenderWordToken,
             val textWidth: Float,
             val rowOffsetFromActive: Int
         )
 
-        val finalLines = mutableListOf<List<LaidOutToken>>()
-        for (row in rows) {
-            val currentLine = mutableListOf<LaidOutToken>()
-            var lineW = 0f
-            for (token in row.words) {
-                val tw = textPaint.measureText(token.displayText)
-                val projected = if (currentLine.isEmpty()) tw else lineW + spaceWidth + tw
-                if (currentLine.isNotEmpty() && projected > maxContentWidth) {
-                    finalLines += currentLine.toList()
-                    currentLine.clear()
-                    lineW = 0f
-                }
-                currentLine += LaidOutToken(token, tw, row.rowOffsetFromActive)
-                lineW += if (currentLine.size == 1) tw else (spaceWidth + tw)
-            }
-            if (currentLine.isNotEmpty()) {
-                finalLines += currentLine
+        // Strictly 1 visual line per RenderCaptionRow so row count never changes when zooming
+        val finalLines: List<List<LaidOutToken>> = rows.map { row ->
+            row.words.map { token ->
+                LaidOutToken(
+                    token = token,
+                    textWidth = textPaint.measureText(token.displayText),
+                    rowOffsetFromActive = row.rowOffsetFromActive
+                )
             }
         }
 
         if (finalLines.isEmpty()) return
 
+        var maxLineW = 0f
+        val lineWidths = finalLines.map { line ->
+            val lw = line.sumOf { it.textWidth.toDouble() }.toFloat() +
+                spaceWidth * (line.size - 1).coerceAtLeast(0)
+            if (lw > maxLineW) maxLineW = lw
+            lw
+        }
+
         val totalBlockHeight = finalLines.size * lineHeight
-        val centerX = (width * 0.5f) + (config.transform.offsetX.coerceIn(-0.48f, 0.48f) * width)
-        val centerY = (height * 0.5f) + (config.transform.offsetY.coerceIn(-0.48f, 0.48f) * height)
+        val strokePad = strokePaint.strokeWidth
+        val padX = if (drawBoundsGuide) baseFontPx * 0.48f else 0f
+        val padY = if (drawBoundsGuide) baseFontPx * 0.26f else 0f
+
+        val halfBlockW = (maxLineW * animScaleMarginX) * 0.5f + strokePad + padX
+        val halfBlockH = (totalBlockHeight * animScaleMarginY) * 0.5f + strokePad + padY
+
+        val rawCenterX = (width * 0.5f) + (config.transform.offsetX.coerceIn(-0.5f, 0.5f) * width)
+        val rawCenterY = (height * 0.5f) + (config.transform.offsetY.coerceIn(-0.5f, 0.5f) * height)
+
+        val minCenterX = (safeMarginX + halfBlockW).coerceAtMost(width * 0.5f)
+        val maxCenterX = (width - safeMarginX - halfBlockW).coerceAtLeast(width * 0.5f)
+        val minCenterY = (safeMarginY + halfBlockH).coerceAtMost(height * 0.5f)
+        val maxCenterY = (height - safeMarginY - halfBlockH).coerceAtLeast(height * 0.5f)
+
+        val centerX = rawCenterX.coerceIn(minCenterX, maxCenterX)
+        val centerY = rawCenterY.coerceIn(minCenterY, maxCenterY)
         val topY = centerY - totalBlockHeight * 0.5f
 
         val whiteColor = Color.WHITE
@@ -214,38 +272,29 @@ object CaptionCanvasRenderer {
         val fm = textPaint.fontMetrics
         val baselineOffset = -(fm.ascent + fm.descent) * 0.5f
 
-        var maxLineW = 0f
-        for (line in finalLines) {
-            val lw = line.sumOf { it.textWidth.toDouble() }.toFloat() + spaceWidth * (line.size - 1).coerceAtLeast(0)
-            if (lw > maxLineW) maxLineW = lw
-        }
-
         if (drawBoundsGuide) {
-            val padX = baseFontPx * 0.62f
-            val padY = baseFontPx * 0.34f
             val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 2.5f
                 color = Color.argb(175, 255, 255, 255)
             }
-            guideRect.set(
-                centerX - maxLineW * 0.5f - padX,
-                topY - padY,
-                centerX + maxLineW * 0.5f + padX,
-                topY + totalBlockHeight + padY
-            )
-            canvas.drawRoundRect(guideRect, baseFontPx * 0.38f, baseFontPx * 0.38f, guidePaint)
+            val gLeft = (centerX - maxLineW * 0.5f - padX).coerceAtLeast(safeMarginX * 0.5f)
+            val gTop = (topY - padY).coerceAtLeast(safeMarginY * 0.5f)
+            val gRight = (centerX + maxLineW * 0.5f + padX).coerceAtMost(width - safeMarginX * 0.5f)
+            val gBottom = (topY + totalBlockHeight + padY).coerceAtMost(height - safeMarginY * 0.5f)
+            guideRect.set(gLeft, gTop, gRight, gBottom)
+            canvas.drawRoundRect(guideRect, baseFontPx * 0.36f, baseFontPx * 0.36f, guidePaint)
         }
 
         finalLines.forEachIndexed { lineIdx, line ->
-            val lw = line.sumOf { it.textWidth.toDouble() }.toFloat() + spaceWidth * (line.size - 1).coerceAtLeast(0)
+            val lw = lineWidths[lineIdx]
             var cursorX = centerX - lw * 0.5f
             val lineCenterY = topY + (lineIdx + 0.5f) * lineHeight
 
             for (item in line) {
                 val tok = item.token
                 val rowOffset = item.rowOffsetFromActive
-                val isHighlighted = config.wordHighlighting && tok.isActive
+                val isHighlighted = tok.isActive
                 val baseColor = when {
                     isHighlighted -> whiteColor
                     rowOffset != 0 -> mutedWhite

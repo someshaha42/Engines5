@@ -14,6 +14,7 @@ import com.example.framescope.caption.CaptionAsrEngine
 import com.example.framescope.caption.CaptionAsrProgress
 import com.example.framescope.caption.CaptionConfig
 import com.example.framescope.caption.CaptionGreenScreenExporter
+import com.example.framescope.caption.CaptionLanguageOption
 import com.example.framescope.caption.CaptionProjectData
 import com.example.framescope.caption.CaptionProjectRepository
 import com.example.framescope.caption.CaptionSegment
@@ -22,6 +23,7 @@ import com.example.framescope.caption.CaptionTextTransformer
 import com.example.framescope.caption.CaptionTransform
 import com.example.framescope.caption.CaptionVisibleRows
 import com.example.framescope.caption.CaptionWord
+import com.example.framescope.caption.CaptionWordRef
 import com.example.framescope.caption.CaptionWordTimingBuilder
 import com.example.framescope.caption.CaptionWordView
 import com.example.framescope.caption.SrtCodec
@@ -391,7 +393,10 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
                     currentLocalCopyPath = project.localCopyPath,
                     segments = savedData?.segments.orEmpty(),
                     selectedSegmentId = savedData?.segments?.firstOrNull()?.id,
-                    config = savedData?.config ?: CaptionConfig(),
+                    config = (savedData?.config ?: CaptionConfig()).copy(
+                        globalVisible = true,
+                        wordHighlighting = true
+                    ),
                     detectedLanguage = savedData?.detectedLanguage ?: "en",
                     currentVideoPositionMs = 0L,
                     seekRequestMs = 0L,
@@ -469,6 +474,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
             val result = asrEngine.recognizeVideoSpeech(
                 sourceUri = media.uri,
                 modelInfo = state.modelSnapshot.selectedModel,
+                preferredLanguageCode = state.config.outputLanguageCode,
                 onProgress = { running ->
                     _uiState.update {
                         it.copy(
@@ -562,16 +568,18 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
         updateConfig { it.copy(visibleRows = visibleRows) }
     }
 
+    fun selectOutputLanguage(option: CaptionLanguageOption) {
+        updateConfig {
+            it.copy(
+                outputLanguageCode = option.code,
+                outputLanguageName = option.name
+            )
+        }
+        _uiState.update { it.copy(detectedLanguage = option.code) }
+    }
+
     fun selectTextOutputMode(mode: CaptionTextOutputMode) {
         updateConfig { it.copy(textOutputMode = mode) }
-    }
-
-    fun toggleWordHighlighting(enabled: Boolean) {
-        updateConfig { it.copy(wordHighlighting = enabled) }
-    }
-
-    fun toggleGlobalCaptionVisibility(visible: Boolean) {
-        updateConfig { it.copy(globalVisible = visible) }
     }
 
     fun setOverlayOpacity(opacity: Float) {
@@ -595,8 +603,8 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
 
     fun updateCaptionTransform(offsetX: Float, offsetY: Float, scale: Float) {
         val next = CaptionTransform(
-            offsetX = offsetX.coerceIn(-0.46f, 0.46f),
-            offsetY = offsetY.coerceIn(-0.46f, 0.46f),
+            offsetX = offsetX.coerceIn(-0.5f, 0.5f),
+            offsetY = offsetY.coerceIn(-0.5f, 0.5f),
             scale = scale.coerceIn(0.45f, 3.0f)
         )
         _uiState.update { it.copy(config = it.config.copy(transform = next)) }
@@ -857,6 +865,83 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
         _uiState.update {
             it.copy(
                 segments = updated,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    fun updateGroupedPageWords(updates: List<Pair<CaptionWordRef, String>>) {
+        if (updates.isEmpty()) return
+        val updateMap = updates.associate { (ref, rawText) ->
+            (ref.segmentId to ref.word.id) to CaptionTextTransformer.stripSpeechSymbols(
+                rawText,
+                keepCombiningMarks = true
+            )
+        }
+        pushUndoSnapshot()
+        val updated = _uiState.value.segments.mapNotNull { seg ->
+            val touched = seg.effectiveWords().any { w -> updateMap.containsKey(seg.id to w.id) }
+            if (!touched) {
+                seg
+            } else {
+                val nextWords = mutableListOf<CaptionWord>()
+                for (w in seg.effectiveWords()) {
+                    val key = seg.id to w.id
+                    if (!updateMap.containsKey(key)) {
+                        nextWords += w
+                    } else {
+                        val cleaned = updateMap[key].orEmpty()
+                        if (cleaned.isNotBlank()) {
+                            val parts = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+                            if (parts.size == 1) {
+                                nextWords += w.copy(text = parts.first())
+                            } else {
+                                nextWords += CaptionWordTimingBuilder.distributeWords(cleaned, w.startMs, w.endMs)
+                            }
+                        }
+                    }
+                }
+                if (nextWords.isEmpty()) null
+                else seg.copy(
+                    text = CaptionWordTimingBuilder.rebuildTextFromWords(nextWords),
+                    startMs = nextWords.minOf { it.startMs },
+                    endMs = nextWords.maxOf { it.endMs },
+                    words = nextWords.sortedBy { it.startMs }
+                )
+            }
+        }.sortedBy { it.startMs }
+        _uiState.update {
+            it.copy(
+                segments = updated,
+                selectedSegmentId = updated.firstOrNull { s -> s.id == it.selectedSegmentId }?.id
+                    ?: updated.firstOrNull()?.id,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
+    fun deleteGroupedPageWords(refs: List<CaptionWordRef>) {
+        if (refs.isEmpty()) return
+        val removeKeys = refs.map { it.segmentId to it.word.id }.toSet()
+        pushUndoSnapshot()
+        val updated = _uiState.value.segments.mapNotNull { seg ->
+            val remaining = seg.effectiveWords().filterNot { w -> (seg.id to w.id) in removeKeys }
+            if (remaining.isEmpty()) null
+            else seg.copy(
+                text = CaptionWordTimingBuilder.rebuildTextFromWords(remaining),
+                startMs = remaining.minOf { it.startMs },
+                endMs = remaining.maxOf { it.endMs },
+                words = remaining
+            )
+        }.sortedBy { it.startMs }
+        _uiState.update {
+            it.copy(
+                segments = updated,
+                selectedSegmentId = updated.firstOrNull()?.id,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty()
             )

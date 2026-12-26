@@ -13,16 +13,73 @@ enum class CaptionAnimationStyle(val label: String, val description: String) {
 }
 
 enum class CaptionWordView(val label: String, val maxWordsPerWindow: Int) {
-    ONE("1 Word", 1),
-    TWO("2 Words", 2),
-    THREE("3 Words", 3),
-    FOUR("4 Words", 4),
-    FULL("Full Word", Int.MAX_VALUE)
+    ONE("1", 1),
+    TWO("2", 2),
+    THREE("3", 3),
+    FOUR("4", 4),
+    FIVE("5", 5)
 }
 
 enum class CaptionVisibleRows(val label: String, val rowCount: Int) {
-    ONE("1 Row", 1),
-    THREE("3 Rows", 3)
+    ONE("1", 1),
+    TWO("2", 2),
+    THREE("3", 3),
+    FOUR("4", 4),
+    FIVE("5", 5)
+}
+
+data class CaptionLanguageOption(
+    val code: String,
+    val name: String
+)
+
+object CaptionLanguages {
+    val DEFAULT = CaptionLanguageOption("en", "English")
+
+    val ALL: List<CaptionLanguageOption> = listOf(
+        DEFAULT,
+        CaptionLanguageOption("bn", "Bengali"),
+        CaptionLanguageOption("hi", "Hindi"),
+        CaptionLanguageOption("es", "Spanish"),
+        CaptionLanguageOption("fr", "French"),
+        CaptionLanguageOption("de", "German"),
+        CaptionLanguageOption("ar", "Arabic"),
+        CaptionLanguageOption("pt", "Portuguese"),
+        CaptionLanguageOption("ru", "Russian"),
+        CaptionLanguageOption("uk", "Ukrainian"),
+        CaptionLanguageOption("it", "Italian"),
+        CaptionLanguageOption("ja", "Japanese"),
+        CaptionLanguageOption("ko", "Korean"),
+        CaptionLanguageOption("zh", "Chinese"),
+        CaptionLanguageOption("tr", "Turkish"),
+        CaptionLanguageOption("id", "Indonesian"),
+        CaptionLanguageOption("vi", "Vietnamese"),
+        CaptionLanguageOption("th", "Thai"),
+        CaptionLanguageOption("nl", "Dutch"),
+        CaptionLanguageOption("pl", "Polish"),
+        CaptionLanguageOption("ur", "Urdu"),
+        CaptionLanguageOption("ta", "Tamil"),
+        CaptionLanguageOption("te", "Telugu"),
+        CaptionLanguageOption("mr", "Marathi"),
+        CaptionLanguageOption("gu", "Gujarati"),
+        CaptionLanguageOption("pa", "Punjabi"),
+        CaptionLanguageOption("fa", "Persian"),
+        CaptionLanguageOption("ms", "Malay"),
+        CaptionLanguageOption("tl", "Filipino"),
+        CaptionLanguageOption("el", "Greek"),
+        CaptionLanguageOption("he", "Hebrew"),
+        CaptionLanguageOption("sv", "Swedish"),
+        CaptionLanguageOption("no", "Norwegian"),
+        CaptionLanguageOption("da", "Danish"),
+        CaptionLanguageOption("fi", "Finnish"),
+        CaptionLanguageOption("cs", "Czech"),
+        CaptionLanguageOption("ro", "Romanian"),
+        CaptionLanguageOption("hu", "Hungarian")
+    )
+
+    fun findByCode(code: String): CaptionLanguageOption {
+        return ALL.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: DEFAULT
+    }
 }
 
 enum class CaptionTextOutputMode(val label: String, val shortLabel: String, val description: String) {
@@ -94,6 +151,8 @@ data class CaptionConfig(
     val wordView: CaptionWordView = CaptionWordView.ONE,
     val visibleRows: CaptionVisibleRows = CaptionVisibleRows.ONE,
     val textOutputMode: CaptionTextOutputMode = CaptionTextOutputMode.ENGLISH_ALPHABET,
+    val outputLanguageCode: String = "en",
+    val outputLanguageName: String = "English",
     val wordHighlighting: Boolean = true,
     val globalVisible: Boolean = true,
     val transform: CaptionTransform = CaptionTransform(),
@@ -176,3 +235,87 @@ sealed interface CaptionAsrProgress {
     data class Cancelled(val message: String = "Recognition cancelled.") : CaptionAsrProgress
     data class Failed(val message: String) : CaptionAsrProgress
 }
+
+data class CaptionWordRef(
+    val segmentId: String,
+    val word: CaptionWord,
+    val displayText: String,
+    val detectedLanguage: String
+)
+
+data class CaptionGroupedRow(
+    val words: List<CaptionWordRef>
+) {
+    val lineText: String get() = words.joinToString(" ") { it.displayText }
+    val startMs: Long get() = words.firstOrNull()?.word?.startMs ?: 0L
+    val endMs: Long get() = words.lastOrNull()?.word?.endMs ?: 0L
+}
+
+data class CaptionGroupedPage(
+    val pageIndex: Int,
+    val rows: List<CaptionGroupedRow>
+) {
+    val startMs: Long get() = rows.firstOrNull()?.startMs ?: 0L
+    val endMs: Long get() = rows.lastOrNull()?.endMs ?: 0L
+    val allWords: List<CaptionWordRef> get() = rows.flatMap { it.words }
+}
+
+/**
+ * Single source of truth for grouping captions into Word View (1..5 words per row)
+ * and Visible Rows (1..5 rows per card/frame).
+ * Used identically by:
+ *   1) CaptionCanvasRenderer (live preview + green screen MP4 export)
+ *   2) CaptionSegmentsEditorCard (Caption Segments list UI)
+ */
+object CaptionGroupingBuilder {
+    fun buildPages(
+        segments: List<CaptionSegment>,
+        config: CaptionConfig,
+        onlyVisibleSegments: Boolean = true
+    ): List<CaptionGroupedPage> {
+        val orderedSegments = segments
+            .filter { !onlyVisibleSegments || it.isVisible }
+            .sortedBy { it.startMs }
+
+        val flatWords = mutableListOf<CaptionWordRef>()
+        for (seg in orderedSegments) {
+            val segWords = seg.effectiveWords().sortedBy { it.startMs }
+            for (w in segWords) {
+                val cleaned = CaptionTextTransformer.stripSpeechSymbols(
+                    w.text,
+                    keepCombiningMarks = true
+                )
+                if (cleaned.isNotBlank()) {
+                    flatWords += CaptionWordRef(
+                        segmentId = seg.id,
+                        word = w,
+                        displayText = cleaned,
+                        detectedLanguage = seg.detectedLanguage
+                    )
+                }
+            }
+        }
+        if (flatWords.isEmpty()) return emptyList()
+
+        // Sort globally chronologically to mirror exact spoken order across all segments
+        flatWords.sortBy { it.word.startMs }
+
+        val wordsPerRow = config.wordView.maxWordsPerWindow.coerceIn(1, 5)
+        val rowsPerPage = config.visibleRows.rowCount.coerceIn(1, 5)
+
+        val rows = flatWords.chunked(wordsPerRow).map { CaptionGroupedRow(it) }
+        return rows.chunked(rowsPerPage).mapIndexed { idx, chunk ->
+            CaptionGroupedPage(pageIndex = idx, rows = chunk)
+        }
+    }
+
+    fun findActivePageIndex(pages: List<CaptionGroupedPage>, positionMs: Long): Int {
+        if (pages.isEmpty()) return -1
+        val exact = pages.indexOfFirst { positionMs in it.startMs..it.endMs }
+        if (exact >= 0) return exact
+        // Nearest preceding page if between gaps
+        val lastBefore = pages.indexOfLast { it.startMs <= positionMs }
+        return if (lastBefore >= 0) lastBefore else 0
+    }
+}
+
