@@ -254,6 +254,14 @@ fun CaptionToolScreen(
         )
     }
 
+    // Automatically crop empty top/bottom space into Free aspect ratio whenever
+    // speech generation or Word View / Visible Rows changes compute a new auto-fit rect.
+    LaunchedEffect(captionState.pendingAutoCropRect) {
+        val rect = captionState.pendingAutoCropRect ?: return@LaunchedEffect
+        viewModel.applyAutoFreeCropRect(rect)
+        captionViewModel.consumePendingAutoCropRect()
+    }
+
     LaunchedEffect(state.showImportPanel) {
         if (state.showImportPanel) {
             activeFloatingSlider = ActiveFloatingCaptionSlider.NONE
@@ -1110,12 +1118,17 @@ fun CaptionToolScreen(
                                     onSelect = captionViewModel::selectAnimationStyle
                                 )
 
-                                // 7. Word View (1..5) & Visible Rows (1..5)
+                                // 6. Word View (1..5), Visible Rows (1..5) & Bounded Caption Zoom Limit
                                 WordViewAndRowsCard(
                                     wordView = captionState.config.wordView,
                                     visibleRows = captionState.config.visibleRows,
+                                    currentScale = captionState.config.transform.scale,
+                                    maxScale = captionState.maxCaptionScale,
+                                    hasCaptions = captionState.segments.isNotEmpty(),
                                     onSelectWordView = captionViewModel::selectWordView,
-                                    onSelectVisibleRows = captionViewModel::selectVisibleRows
+                                    onSelectVisibleRows = captionViewModel::selectVisibleRows,
+                                    onScaleChanged = captionViewModel::updateCaptionScaleLive,
+                                    onScaleChangeFinished = captionViewModel::commitTransformGesture
                                 )
 
                                 // 8. SRT Import & Download

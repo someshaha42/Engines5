@@ -12,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.framescope.caption.CaptionAnimationStyle
 import com.example.framescope.caption.CaptionAsrEngine
 import com.example.framescope.caption.CaptionAsrProgress
+import com.example.framescope.caption.CaptionAutoFitResult
+import com.example.framescope.caption.CaptionCanvasRenderer
 import com.example.framescope.caption.CaptionConfig
 import com.example.framescope.caption.CaptionGenerationMode
 import com.example.framescope.caption.CaptionGreenScreenExporter
@@ -40,6 +42,7 @@ import com.example.framescope.crop.CropMediaType
 import com.example.framescope.crop.CropProjectRecord
 import com.example.framescope.crop.CropProjectsRepository
 import com.example.framescope.crop.ImportedMediaInfo
+import com.example.framescope.crop.NormalizedCropRect
 import com.example.framescope.crop.VideoBitrateMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -95,6 +98,10 @@ data class CaptionToolUiState(
     // Undo / Redo
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
+
+    // Auto-zoom & Free auto-crop bounds computed from active captions + wordView + visibleRows
+    val maxCaptionScale: Float = 1f,
+    val pendingAutoCropRect: NormalizedCropRect? = null,
 
     // Export jobs (solid #00FF00 green screen MP4)
     val exportJobs: List<CropExportJob> = emptyList(),
@@ -492,6 +499,31 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
             when (result) {
                 is CaptionAsrProgress.Completed -> {
                     pushUndoSnapshot()
+                    val current = _uiState.value
+                    val autoFit = CaptionCanvasRenderer.computeAutoFitAndCrop(
+                        segments = result.segments,
+                        config = current.config,
+                        canvasWidth = media.displayWidth,
+                        canvasHeight = media.displayHeight
+                    )
+                    val nextMaxScale = autoFit?.maxSafeScale ?: current.maxCaptionScale
+                    val nextConfig = if (autoFit != null) {
+                        current.config.copy(
+                            transform = CaptionTransform(
+                                offsetX = 0f,
+                                offsetY = 0f,
+                                scale = autoFit.maxSafeScale
+                            )
+                        )
+                    } else current.config
+                    val nextAutoCrop = autoFit?.let {
+                        NormalizedCropRect(
+                            left = it.cropLeftFraction,
+                            top = it.cropTopFraction,
+                            right = it.cropRightFraction,
+                            bottom = it.cropBottomFraction
+                        )
+                    }
                     _uiState.update {
                         it.copy(
                             isRecognizing = false,
@@ -502,6 +534,11 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
                             segments = result.segments,
                             selectedSegmentId = result.segments.firstOrNull()?.id,
                             seekRequestMs = result.segments.firstOrNull()?.startMs ?: 0L,
+                            config = nextConfig,
+                            maxCaptionScale = nextMaxScale,
+                            pendingAutoCropRect = nextAutoCrop,
+                            canUndo = undoStack.isNotEmpty(),
+                            canRedo = redoStack.isNotEmpty(),
                             message = "Generated ${result.segments.size} caption segment(s)."
                         )
                     }
@@ -559,16 +596,85 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
 
     // ---- Caption Style & Output Options ----
 
+    fun consumePendingAutoCropRect() {
+        _uiState.update { it.copy(pendingAutoCropRect = null) }
+    }
+
+    private fun computeAutoFit(
+        segments: List<CaptionSegment>,
+        config: CaptionConfig,
+        media: ImportedMediaInfo?
+    ): CaptionAutoFitResult? {
+        if (media == null || segments.isEmpty()) return null
+        return CaptionCanvasRenderer.computeAutoFitAndCrop(
+            segments = segments,
+            config = config,
+            canvasWidth = media.displayWidth,
+            canvasHeight = media.displayHeight
+        )
+    }
+
+    private fun updateStyleAndRefit(
+        snapToMaxZoom: Boolean,
+        emitAutoCrop: Boolean,
+        transform: (CaptionConfig) -> CaptionConfig
+    ) {
+        pushUndoSnapshot()
+        _uiState.update { state ->
+            val updatedCfg = transform(state.config)
+            val autoFit = computeAutoFit(state.segments, updatedCfg, state.media)
+            val nextMaxScale = autoFit?.maxSafeScale ?: state.maxCaptionScale
+            val nextScale = if (autoFit != null) {
+                if (snapToMaxZoom) {
+                    autoFit.maxSafeScale
+                } else {
+                    updatedCfg.transform.scale.coerceIn(0.15f, autoFit.maxSafeScale)
+                }
+            } else {
+                updatedCfg.transform.scale
+            }
+            val nextTransform = updatedCfg.transform.copy(
+                offsetX = 0f,
+                offsetY = if (snapToMaxZoom && autoFit != null) 0f else updatedCfg.transform.offsetY,
+                scale = nextScale
+            )
+            val nextAutoCrop = if (emitAutoCrop && autoFit != null) {
+                NormalizedCropRect(
+                    left = autoFit.cropLeftFraction,
+                    top = autoFit.cropTopFraction,
+                    right = autoFit.cropRightFraction,
+                    bottom = autoFit.cropBottomFraction
+                )
+            } else {
+                state.pendingAutoCropRect
+            }
+            state.copy(
+                config = updatedCfg.copy(transform = nextTransform),
+                maxCaptionScale = nextMaxScale,
+                pendingAutoCropRect = nextAutoCrop,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
+    }
+
     fun selectAnimationStyle(style: CaptionAnimationStyle) {
-        updateConfig { it.copy(animationStyle = style) }
+        updateStyleAndRefit(snapToMaxZoom = false, emitAutoCrop = true) {
+            it.copy(animationStyle = style)
+        }
     }
 
     fun selectWordView(wordView: CaptionWordView) {
-        updateConfig { it.copy(wordView = wordView) }
+        updateStyleAndRefit(snapToMaxZoom = true, emitAutoCrop = true) {
+            it.copy(wordView = wordView)
+        }
     }
 
     fun selectVisibleRows(visibleRows: CaptionVisibleRows) {
-        updateConfig { it.copy(visibleRows = visibleRows) }
+        updateStyleAndRefit(snapToMaxZoom = true, emitAutoCrop = true) {
+            it.copy(visibleRows = visibleRows)
+        }
     }
 
     fun selectTextOutputMode(mode: CaptionTextOutputMode) {
@@ -576,11 +682,15 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
     }
 
     fun selectGenerationMode(mode: CaptionGenerationMode) {
-        updateConfig { it.copy(generationMode = mode) }
+        updateStyleAndRefit(snapToMaxZoom = false, emitAutoCrop = true) {
+            it.copy(generationMode = mode)
+        }
     }
 
     fun selectWordStyle(style: CaptionWordStyle) {
-        updateConfig { it.copy(wordStyle = style) }
+        updateStyleAndRefit(snapToMaxZoom = false, emitAutoCrop = true) {
+            it.copy(wordStyle = style)
+        }
     }
 
     /**
@@ -600,6 +710,17 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
             val savedData = projectId?.let { captionRepo.load(it) }
             undoStack.clear()
             redoStack.clear()
+            val loadedSegments = if (projectId != null && savedData != null) savedData.segments else emptyList()
+            val loadedConfig = savedData?.config ?: _uiState.value.config
+            val loadedAutoFit = computeAutoFit(loadedSegments, loadedConfig, media)
+            val clampedConfig = if (loadedAutoFit != null) {
+                loadedConfig.copy(
+                    transform = loadedConfig.transform.copy(
+                        offsetX = 0f,
+                        scale = loadedConfig.transform.scale.coerceIn(0.15f, loadedAutoFit.maxSafeScale)
+                    )
+                )
+            } else loadedConfig
             _uiState.update {
                 it.copy(
                     media = media,
@@ -607,9 +728,11 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
                     currentProjectId = projectId,
                     currentProjectTitle = projectTitle ?: media.displayName,
                     currentLocalCopyPath = localCopyPath,
-                    segments = if (projectId != null && savedData != null) savedData.segments else emptyList(),
-                    selectedSegmentId = savedData?.segments?.firstOrNull()?.id,
-                    config = savedData?.config ?: it.config,
+                    segments = loadedSegments,
+                    selectedSegmentId = loadedSegments.firstOrNull()?.id,
+                    config = clampedConfig,
+                    maxCaptionScale = loadedAutoFit?.maxSafeScale ?: 1f,
+                    pendingAutoCropRect = null,
                     currentVideoPositionMs = 0L,
                     seekRequestMs = 0L,
                     canUndo = false,
@@ -728,8 +851,19 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
             undoStack.addLast(before)
             if (undoStack.size > 40) undoStack.removeFirst()
             redoStack.clear()
+            val autoFit = computeAutoFit(current.segments, current.config, current.media)
+            val nextMaxScale = autoFit?.maxSafeScale ?: current.maxCaptionScale
+            val nextConfig = if (autoFit != null) {
+                current.config.copy(
+                    transform = current.config.transform.copy(
+                        scale = current.config.transform.scale.coerceIn(0.15f, autoFit.maxSafeScale)
+                    )
+                )
+            } else current.config
             _uiState.update {
                 it.copy(
+                    config = nextConfig,
+                    maxCaptionScale = nextMaxScale,
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty()
                 )
@@ -758,12 +892,29 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
     }
 
     fun updateCaptionTransform(offsetX: Float, offsetY: Float, scale: Float) {
+        val maxAllowed = _uiState.value.maxCaptionScale.coerceAtLeast(0.15f)
         val next = CaptionTransform(
             offsetX = 0f,
             offsetY = offsetY.coerceIn(-0.49f, 0.49f),
-            scale = scale.coerceAtLeast(0.15f)
+            scale = scale.coerceIn(0.15f, maxAllowed)
         )
         _uiState.update { it.copy(config = it.config.copy(transform = next)) }
+    }
+
+    fun updateCaptionScaleLive(scale: Float) {
+        beginTransformGesture()
+        val maxAllowed = _uiState.value.maxCaptionScale.coerceAtLeast(0.15f)
+        val clamped = scale.coerceIn(0.15f, maxAllowed)
+        _uiState.update { state ->
+            state.copy(
+                config = state.config.copy(
+                    transform = state.config.transform.copy(
+                        offsetX = 0f,
+                        scale = clamped
+                    )
+                )
+            )
+        }
     }
 
     fun commitTransformGesture() {
@@ -1226,11 +1377,34 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
             result.fold(
                 onSuccess = { parsed ->
                     pushUndoSnapshot()
+                    val current = _uiState.value
+                    val autoFit = computeAutoFit(parsed, current.config, current.media)
+                    val nextMaxScale = autoFit?.maxSafeScale ?: current.maxCaptionScale
+                    val nextConfig = if (autoFit != null) {
+                        current.config.copy(
+                            transform = CaptionTransform(
+                                offsetX = 0f,
+                                offsetY = 0f,
+                                scale = autoFit.maxSafeScale
+                            )
+                        )
+                    } else current.config
+                    val nextAutoCrop = autoFit?.let {
+                        NormalizedCropRect(
+                            left = it.cropLeftFraction,
+                            top = it.cropTopFraction,
+                            right = it.cropRightFraction,
+                            bottom = it.cropBottomFraction
+                        )
+                    }
                     _uiState.update {
                         it.copy(
                             segments = parsed,
                             selectedSegmentId = parsed.first().id,
                             seekRequestMs = parsed.first().startMs,
+                            config = nextConfig,
+                            maxCaptionScale = nextMaxScale,
+                            pendingAutoCropRect = nextAutoCrop,
                             canUndo = undoStack.isNotEmpty(),
                             canRedo = redoStack.isNotEmpty(),
                             message = "Imported ${parsed.size} SRT subtitle(s)."

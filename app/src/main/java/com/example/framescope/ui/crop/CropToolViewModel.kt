@@ -1766,6 +1766,33 @@ class CropToolViewModel(
         }
     }
 
+    /**
+     * Automatically updates the Free-aspect crop box (used by Caption Tool after speech
+     * generation or word/row layout changes to remove empty top/bottom canvas space).
+     */
+    fun applyAutoFreeCropRect(newCrop: NormalizedCropRect) {
+        _uiState.update { state ->
+            if (state.media == null) return@update state
+            val minSpan = 0.04f
+            val l = newCrop.left.coerceIn(0f, 1f - minSpan)
+            val t = newCrop.top.coerceIn(0f, 1f - minSpan)
+            val sanitized = NormalizedCropRect(
+                left = l,
+                top = t,
+                right = newCrop.right.coerceIn(l + minSpan, 1f),
+                bottom = newCrop.bottom.coerceIn(t + minSpan, 1f)
+            )
+            val (cx, cy) = clampObjectPan(0f, 0f, sanitized, state.zoom)
+            state.copy(
+                aspectRatio = CropAspectRatio.FREE,
+                cropRect = sanitized,
+                panOffset = Offset(cx, cy),
+                customAspectError = null
+            ).withHistoryFlags().withDynamicSupport()
+        }
+        persistCurrentProjectAsync()
+    }
+
     fun selectAspectRatio(ratio: CropAspectRatio) {
         val stateBefore = _uiState.value
         val activePip = stateBefore.selectedPipTrack

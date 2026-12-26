@@ -721,14 +721,20 @@ internal fun AnimationStyleCard(
 }
 
 /**
- * Word View (1 to 5 words per row) & Visible Rows (strictly fixed 1 to 5 rows).
+ * Word View (1 to 5 words per row), Visible Rows (strictly fixed 1 to 5 rows),
+ * and Caption Zoom slider strictly capped at the computed safe maximum limit.
  */
 @Composable
 internal fun WordViewAndRowsCard(
     wordView: CaptionWordView,
     visibleRows: CaptionVisibleRows,
+    currentScale: Float,
+    maxScale: Float,
+    hasCaptions: Boolean,
     onSelectWordView: (CaptionWordView) -> Unit,
-    onSelectVisibleRows: (CaptionVisibleRows) -> Unit
+    onSelectVisibleRows: (CaptionVisibleRows) -> Unit,
+    onScaleChanged: (Float) -> Unit,
+    onScaleChangeFinished: () -> Unit
 ) {
     NeumorphicGlassCard(
         cornerRadius = 18.dp,
@@ -805,6 +811,46 @@ internal fun WordViewAndRowsCard(
                         onClick = { onSelectVisibleRows(vr) }
                     )
                 }
+            }
+
+            if (hasCaptions) {
+                HorizontalDivider(color = FrameScopeColors.BorderSubtle.copy(alpha = 0.6f))
+                val safeMax = maxScale.coerceAtLeast(0.16f)
+                val safeCurrent = currentScale.coerceIn(0.15f, safeMax)
+                val pctOfMax = ((safeCurrent / safeMax) * 100f).toInt().coerceIn(1, 100)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Caption Zoom Limit",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = FrameScopeColors.TextPrimary
+                    )
+                    Text(
+                        text = if (pctOfMax >= 99) "100% (Max)" else "$pctOfMax%",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = FrameScopeColors.SelectionBlue
+                    )
+                }
+                Slider(
+                    value = safeCurrent,
+                    onValueChange = onScaleChanged,
+                    onValueChangeFinished = onScaleChangeFinished,
+                    valueRange = 0.15f..safeMax,
+                    colors = SliderDefaults.colors(
+                        thumbColor = FrameScopeColors.SelectionBlue,
+                        activeTrackColor = FrameScopeColors.SelectionBlue,
+                        inactiveTrackColor = FrameScopeColors.InsetTrack
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("caption_zoom_limit_slider")
+                )
             }
         }
     }

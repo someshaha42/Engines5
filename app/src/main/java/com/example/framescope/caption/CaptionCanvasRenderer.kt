@@ -369,4 +369,135 @@ object CaptionCanvasRenderer {
     fun hasVisibleSegmentAt(segments: List<CaptionSegment>, positionMs: Long): Boolean {
         return segments.any { it.isVisible && positionMs in it.startMs..it.endMs }
     }
+
+    /**
+     * Exact auto-fit calculation using the same Typeface, line spacing, stroke width,
+     * and peak animation expansion as [drawFrame].
+     *
+     * Computes:
+     * 1) [CaptionAutoFitResult.maxSafeScale]: maximum zoom scale so the widest line across
+     *    ALL pages fits near the canvas horizontal boundaries and ALL rows fit vertically
+     *    with zero clipping (depends directly on wordView, visibleRows, generationMode,
+     *    wordStyle, and animationStyle).
+     * 2) [CaptionAutoFitResult.cropTopFraction]..[CaptionAutoFitResult.cropBottomFraction]:
+     *    tight Free-aspect vertical crop band removing empty space above and below captions.
+     */
+    fun computeAutoFitAndCrop(
+        segments: List<CaptionSegment>,
+        config: CaptionConfig,
+        canvasWidth: Int,
+        canvasHeight: Int
+    ): CaptionAutoFitResult? {
+        if (segments.isEmpty() || canvasWidth <= 2 || canvasHeight <= 2) return null
+
+        val pages = CaptionGroupingBuilder.buildPages(
+            segments = segments,
+            config = config,
+            onlyVisibleSegments = true
+        )
+        if (pages.isEmpty()) return null
+
+        val cw = canvasWidth.toFloat().coerceAtLeast(120f)
+        val ch = canvasHeight.toFloat().coerceAtLeast(120f)
+        val baseDim = min(cw, ch).coerceAtLeast(120f)
+        val unitFontAtScale1 = (baseDim * (config.fontSizeSp / 340f)).coerceAtLeast(1f)
+
+        val refFontPx = 100f
+        val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = refFontPx
+            letterSpacing = 0f
+        }
+        val spaceRef = measurePaint.measureText(" ")
+        val fm = measurePaint.fontMetrics
+        val glyphHeightRatio = ((fm.descent - fm.ascent) / refFontPx).coerceAtLeast(1.05f)
+        val lineHeightRatio = 1.32f
+
+        val maxScaleX: Float
+        val maxScaleY: Float
+        val extraTopFontRatio: Float
+        val extraBottomFontRatio: Float
+        when (config.animationStyle) {
+            CaptionAnimationStyle.NORMAL -> {
+                maxScaleX = 1.04f; maxScaleY = 1.04f; extraTopFontRatio = 0.06f; extraBottomFontRatio = 0.06f
+            }
+            CaptionAnimationStyle.POP -> {
+                maxScaleX = 1.16f; maxScaleY = 1.16f; extraTopFontRatio = 0.14f; extraBottomFontRatio = 0.14f
+            }
+            CaptionAnimationStyle.STACKED -> {
+                maxScaleX = 1.06f; maxScaleY = 1.06f; extraTopFontRatio = 0.10f; extraBottomFontRatio = 0.56f
+            }
+            CaptionAnimationStyle.LETTER_BY_LETTER -> {
+                maxScaleX = 1.0f; maxScaleY = 1.0f; extraTopFontRatio = 0.04f; extraBottomFontRatio = 0.04f
+            }
+            CaptionAnimationStyle.EXPANDING -> {
+                maxScaleX = 1.07f; maxScaleY = 1.03f; extraTopFontRatio = 0.05f; extraBottomFontRatio = 0.05f
+            }
+            CaptionAnimationStyle.WORD_FADE -> {
+                maxScaleX = 1.0f; maxScaleY = 1.0f; extraTopFontRatio = 0.04f; extraBottomFontRatio = 0.04f
+            }
+        }
+
+        var maxRowWidthRatio = 1f
+        var maxRowCount = 1
+
+        for (page in pages) {
+            if (page.rows.size > maxRowCount) maxRowCount = page.rows.size
+            for (row in page.rows) {
+                if (row.words.isEmpty()) continue
+                var rowWidthRef = 0f
+                var maxWordWidthRef = 0f
+                row.words.forEachIndexed { idx, w ->
+                    val ww = measurePaint.measureText(w.displayText)
+                    rowWidthRef += ww
+                    if (ww > maxWordWidthRef) maxWordWidthRef = ww
+                    if (idx > 0) rowWidthRef += spaceRef
+                }
+                val animExtraX = (maxScaleX - 1f).coerceAtLeast(0f) * maxWordWidthRef +
+                    if (config.animationStyle == CaptionAnimationStyle.EXPANDING) refFontPx * 0.18f else 0f
+                val strokeExtraX = refFontPx * 0.16f * maxScaleX
+                val ratio = ((rowWidthRef + animExtraX + strokeExtraX) / refFontPx).coerceAtLeast(0.5f)
+                if (ratio > maxRowWidthRatio) maxRowWidthRatio = ratio
+            }
+        }
+
+        val coreHeightRatio = ((maxRowCount - 1) * lineHeightRatio) + (glyphHeightRatio * maxScaleY)
+        val strokeExtraY = 0.16f * maxScaleY
+        val totalHeightRatio = coreHeightRatio + extraTopFontRatio + extraBottomFontRatio + strokeExtraY
+
+        // Fit right near canvas boundaries with a clean safe margin so text never clips
+        val usableW = cw * 0.94f
+        val usableH = ch * 0.92f
+        val maxFontPxByW = usableW / maxRowWidthRatio
+        val maxFontPxByH = usableH / totalHeightRatio
+        val maxFontPx = min(maxFontPxByW, maxFontPxByH)
+        val maxSafeScale = (maxFontPx / unitFontAtScale1).coerceAtLeast(0.15f)
+
+        // Compute tight Free-aspect crop band around centered caption block at maxSafeScale
+        val actualFontPx = (unitFontAtScale1 * maxSafeScale).coerceAtLeast(6f)
+        val actualHalfCore = (((maxRowCount - 1) * (actualFontPx * lineHeightRatio)) +
+            (actualFontPx * glyphHeightRatio * maxScaleY)) * 0.5f
+        val actualStrokeHalf = actualFontPx * 0.08f * maxScaleY
+        val padY = max(actualFontPx * 0.22f, ch * 0.015f)
+
+        val topPx = (ch * 0.5f) - actualHalfCore - (actualFontPx * extraTopFontRatio) - actualStrokeHalf - padY
+        val bottomPx = (ch * 0.5f) + actualHalfCore + (actualFontPx * extraBottomFontRatio) + actualStrokeHalf + padY
+
+        val cropTop = (topPx / ch).coerceIn(0f, 0.45f)
+        val cropBottom = (bottomPx / ch).coerceIn((cropTop + 0.08f).coerceAtMost(1f), 1f)
+
+        return CaptionAutoFitResult(
+            maxSafeScale = maxSafeScale,
+            cropTopFraction = cropTop,
+            cropBottomFraction = cropBottom
+        )
+    }
 }
+
+data class CaptionAutoFitResult(
+    val maxSafeScale: Float,
+    val cropTopFraction: Float,
+    val cropBottomFraction: Float,
+    val cropLeftFraction: Float = 0f,
+    val cropRightFraction: Float = 1f
+)
