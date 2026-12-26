@@ -98,7 +98,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -141,10 +140,9 @@ private enum class ActiveFloatingCutoutSlider {
  * directly BELOW the Export button:
  *
  * 1. Start Cutout button
- * 2. Import Models (.tflite / .zip) button & per-model status
+ * 2. Single Import button (missing-only display)
  * 3. Choose Model switcher (Selfie Segmentation vs Multiclass + HairSegmenter)
  * 4. Edge Smoothing / Temporal Stability sliders
- * 5. Transparent RGBA checkerboard preview & video alpha codec notice
  */
 @Composable
 fun CutoutToolScreen(
@@ -182,7 +180,6 @@ fun CutoutToolScreen(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            cutoutViewModel.clearCutoutPreview()
             viewModel.importMedia(uri)
         }
     }
@@ -197,24 +194,15 @@ fun CutoutToolScreen(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            cutoutViewModel.clearCutoutPreview()
             viewModel.importMedia(uri)
         }
     }
 
-    val tfliteModelPickerLauncher = rememberLauncherForActivityResult(
+    val modelPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
             cutoutViewModel.importModels(uris)
-        }
-    }
-
-    val zipModelPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            cutoutViewModel.importModels(listOf(uri))
         }
     }
 
@@ -668,13 +656,9 @@ fun CutoutToolScreen(
                                 CutoutImportModelsCard(
                                     snapshot = cutoutState.modelSnapshot,
                                     isImporting = cutoutState.isImportingModels,
-                                    onImportTflite = {
-                                        tfliteModelPickerLauncher.launch(arrayOf("*/*"))
-                                    },
-                                    onImportZip = {
-                                        zipModelPickerLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
-                                    },
-                                    onRemoveModel = cutoutViewModel::removeModel
+                                    onImport = {
+                                        modelPickerLauncher.launch(arrayOf("*/*"))
+                                    }
                                 )
                             }
 
@@ -1021,32 +1005,29 @@ fun CutoutToolScreen(
                                     isProcessing = cutoutState.isProcessing,
                                     progress = cutoutState.progress,
                                     statusText = cutoutState.statusText,
-                                    isVideo = isVideo,
                                     selectedMode = cutoutState.selectedMode,
                                     missingForSelectedMode = cutoutState.modelSnapshot.missingFor(cutoutState.selectedMode),
                                     onStart = {
                                         cutoutViewModel.startCutout(
                                             media = media,
-                                            currentVideoPositionMs = state.currentVideoPositionMs
+                                            onMediaProcessed = { processedFile, previewBmp ->
+                                                viewModel.applyProcessedMedia(processedFile, previewBmp)
+                                            }
                                         )
                                     },
                                     onCancel = cutoutViewModel::cancelCutout
                                 )
 
-                                // 2. Import Button(s) directly beneath Start
+                                // 2. Single Import Button directly beneath Start (missing-only display)
                                 CutoutImportModelsCard(
                                     snapshot = cutoutState.modelSnapshot,
                                     isImporting = cutoutState.isImportingModels,
-                                    onImportTflite = {
-                                        tfliteModelPickerLauncher.launch(arrayOf("*/*"))
-                                    },
-                                    onImportZip = {
-                                        zipModelPickerLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
-                                    },
-                                    onRemoveModel = cutoutViewModel::removeModel
+                                    onImport = {
+                                        modelPickerLauncher.launch(arrayOf("*/*"))
+                                    }
                                 )
 
-                                // 3. Choose Model switcher (Selfie Segmentation vs Multiclass + HairSegmenter)
+                                // 3. Choose Model switcher
                                 CutoutChooseModelCard(
                                     selectedMode = cutoutState.selectedMode,
                                     snapshot = cutoutState.modelSnapshot,
@@ -1061,49 +1042,6 @@ fun CutoutToolScreen(
                                     lastDelegateLabel = cutoutState.lastDelegateUsed?.label,
                                     onEdgeSmoothingChanged = cutoutViewModel::updateEdgeSmoothing,
                                     onTemporalStabilityChanged = cutoutViewModel::updateTemporalStability
-                                )
-
-                                // 5. Transparent Checkerboard Result Preview & Video Alpha Codec Notice
-                                CutoutResultPreviewCard(
-                                    previewBitmap = cutoutState.previewCutoutBitmap,
-                                    lastResult = cutoutState.lastResult,
-                                    isVideo = isVideo,
-                                    videoAlphaSupport = cutoutState.videoAlphaSupport,
-                                    onSaveFramePng = {
-                                        cutoutViewModel.exportCurrentVideoFramePng(
-                                            media = media,
-                                            currentVideoPositionMs = state.currentVideoPositionMs
-                                        )
-                                    },
-                                    onAttemptVideoExport = {
-                                        cutoutViewModel.attemptTransparentVideoExport(
-                                            media = media,
-                                            trimStartMs = state.trimStartMs,
-                                            trimEndMs = state.trimEndMs
-                                        )
-                                    },
-                                    onShareResult = { res ->
-                                        val shareUri = res.galleryUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                                            ?: res.outputPath?.let { path ->
-                                                val file = File(path)
-                                                if (file.exists()) {
-                                                    runCatching {
-                                                        FileProvider.getUriForFile(
-                                                            context,
-                                                            "${context.packageName}.fileprovider",
-                                                            file
-                                                        )
-                                                    }.getOrNull()
-                                                } else null
-                                            }
-                                        if (shareUri != null) {
-                                            val err = launchCutoutShareSheet(context, shareUri, res.mimeType ?: "image/png")
-                                            if (err != null) {
-                                                coroutineScope.launch { snackbarHostState.showSnackbar(err) }
-                                            }
-                                        }
-                                    },
-                                    onClear = cutoutViewModel::clearCutoutPreview
                                 )
 
                                 Spacer(modifier = Modifier.height(10.dp))

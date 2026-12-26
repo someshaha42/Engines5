@@ -10,14 +10,10 @@ import com.example.framescope.crop.CropMediaType
 import com.example.framescope.crop.ImportedMediaInfo
 import com.example.framescope.cutout.CutoutDelegateKind
 import com.example.framescope.cutout.CutoutMediaProcessor
-import com.example.framescope.cutout.CutoutModelKind
 import com.example.framescope.cutout.CutoutModelManager
 import com.example.framescope.cutout.CutoutModelSnapshot
-import com.example.framescope.cutout.CutoutRunResult
 import com.example.framescope.cutout.CutoutSegmenterEngine
 import com.example.framescope.cutout.CutoutSelectionMode
-import com.example.framescope.cutout.CutoutVideoAlphaSupport
-import com.example.framescope.cutout.FloatMask
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class CutoutToolUiState(
     val modelSnapshot: CutoutModelSnapshot = CutoutModelSnapshot(),
@@ -36,14 +33,6 @@ data class CutoutToolUiState(
     val edgeSmoothing: Float = 0.45f,
     val temporalStability: Float = 0.55f,
     val lastDelegateUsed: CutoutDelegateKind? = null,
-    val previewCutoutBitmap: Bitmap? = null,
-    val lastResult: CutoutRunResult? = null,
-    val videoAlphaSupport: CutoutVideoAlphaSupport = CutoutVideoAlphaSupport(
-        isSupported = false,
-        codecLabel = "Checking…",
-        containerLabel = "Checking…",
-        detailMessage = ""
-    ),
     val message: String? = null
 )
 
@@ -56,24 +45,16 @@ class CutoutToolViewModel(
     val uiState: StateFlow<CutoutToolUiState> = _uiState.asStateFlow()
 
     private var activeCutoutJob: Job? = null
-    private var previousVideoMask: FloatMask? = null
 
     init {
         viewModelScope.launch {
             val snapshot = modelManager.loadSnapshot()
-            val alphaSupport = CutoutMediaProcessor.probeVideoAlphaSupport()
-            _uiState.update {
-                it.copy(
-                    modelSnapshot = snapshot,
-                    videoAlphaSupport = alphaSupport
-                )
-            }
+            _uiState.update { it.copy(modelSnapshot = snapshot) }
         }
     }
 
     fun selectMode(mode: CutoutSelectionMode) {
         if (_uiState.value.selectedMode == mode) return
-        previousVideoMask = null
         _uiState.update {
             it.copy(
                 selectedMode = mode,
@@ -90,34 +71,33 @@ class CutoutToolViewModel(
         _uiState.update { it.copy(temporalStability = value.coerceIn(0f, 0.92f)) }
     }
 
+    /**
+     * Accepts either a `.zip` archive or expected `.tflite` model file(s).
+     * Rejects any other file type immediately with "Not supported".
+     */
     fun importModels(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isImportingModels = true,
-                    statusText = "Validating & importing models…",
+                    statusText = "Importing…",
                     message = null
                 )
             }
             val summary = modelManager.importUris(uris)
-            val missing = summary.missingAfterImport
-            val feedback = buildString {
-                if (summary.importedKinds.isNotEmpty()) {
-                    append("Imported: ")
-                    append(summary.importedKinds.joinToString(", ") { it.expectedFileName })
+            val feedback = when {
+                summary.importedKinds.isNotEmpty() && summary.errors.isEmpty() -> {
+                    "Imported: ${summary.importedKinds.joinToString(", ") { it.expectedFileName }}"
                 }
-                if (summary.errors.isNotEmpty()) {
-                    if (isNotEmpty()) append("\n")
-                    append(summary.errors.first())
+                summary.importedKinds.isNotEmpty() && summary.errors.isNotEmpty() -> {
+                    "Imported: ${summary.importedKinds.joinToString(", ") { it.expectedFileName }} • ${summary.errors.first()}"
                 }
-                if (missing.isEmpty() && summary.importedKinds.isNotEmpty()) {
-                    append(" • All 3 models ready!")
-                } else if (missing.isNotEmpty() && summary.importedKinds.isNotEmpty()) {
-                    append(" • Missing: ")
-                    append(missing.joinToString(", ") { it.expectedFileName })
+                summary.errors.isNotEmpty() -> {
+                    summary.errors.first()
                 }
-            }.ifBlank { "No matching cutout models were imported." }
+                else -> "Not supported"
+            }
 
             _uiState.update {
                 it.copy(
@@ -130,32 +110,20 @@ class CutoutToolViewModel(
         }
     }
 
-    fun removeModel(kind: CutoutModelKind) {
-        viewModelScope.launch {
-            val updated = modelManager.removeModel(kind)
-            _uiState.update {
-                it.copy(
-                    modelSnapshot = updated,
-                    message = "Removed ${kind.expectedFileName}"
-                )
-            }
-        }
-    }
-
     /**
-     * Starts the Cutout pipeline when the user taps the **Start** button below Export.
-     * - For Images: previews transparent cutout AND exports lossless full-resolution RGBA PNG.
-     * - For Videos: generates live frame cutout preview using `RunningMode.VIDEO` + temporal EMA
-     *   and transparently alerts the user about Android alpha-video encoding support.
+     * Processes the active photo or video directly into a workspace file and sends it
+     * back to the top Crop Mode preview canvas via [onMediaProcessed].
      */
-    fun startCutout(media: ImportedMediaInfo, currentVideoPositionMs: Long) {
+    fun startCutout(
+        media: ImportedMediaInfo,
+        onMediaProcessed: (File, Bitmap?) -> Unit
+    ) {
         val current = _uiState.value
         val missing = current.modelSnapshot.missingFor(current.selectedMode)
         if (missing.isNotEmpty()) {
             _uiState.update {
                 it.copy(
-                    message = "Import missing model(s) for ${current.selectedMode.descriptor.title}: " +
-                        missing.joinToString(", ") { m -> m.expectedFileName }
+                    message = "Missing: ${missing.joinToString(", ") { m -> m.expectedFileName }}"
                 )
             }
             return
@@ -166,36 +134,14 @@ class CutoutToolViewModel(
             _uiState.update {
                 it.copy(
                     isProcessing = true,
-                    progress = 0.08f,
-                    statusText = "Starting ${current.selectedMode.descriptor.title}…",
+                    progress = 0.05f,
+                    statusText = "Starting…",
                     message = null
                 )
             }
             try {
-                if (media.mediaType == CropMediaType.IMAGE) {
-                    // Generate live transparent preview bitmap first
-                    val (previewBmp, _, delegate) = CutoutMediaProcessor.generatePreviewCutout(
-                        context = appContext,
-                        sourceUri = media.uri,
-                        isVideo = false,
-                        videoPositionMs = 0L,
-                        mode = current.selectedMode,
-                        snapshot = current.modelSnapshot,
-                        edgeSmoothing = current.edgeSmoothing,
-                        temporalStability = 0f,
-                        previousMask = null,
-                        maxPreviewSide = 1080
-                    )
-                    updatePreviewBitmap(previewBmp)
-                    _uiState.update {
-                        it.copy(
-                            lastDelegateUsed = delegate,
-                            progress = 0.35f,
-                            statusText = "Exporting full-resolution transparent PNG…"
-                        )
-                    }
-
-                    val exportRes = CutoutMediaProcessor.processAndExportImageCutout(
+                val result = if (media.mediaType == CropMediaType.IMAGE) {
+                    CutoutMediaProcessor.processImageCutoutToFile(
                         context = appContext,
                         sourceUri = media.uri,
                         mode = current.selectedMode,
@@ -204,57 +150,38 @@ class CutoutToolViewModel(
                     ) { status, prog ->
                         _uiState.update { it.copy(statusText = status, progress = prog) }
                     }
-
-                    _uiState.update {
-                        it.copy(
-                            isProcessing = false,
-                            progress = if (exportRes.isSuccess) 1f else 0f,
-                            statusText = if (exportRes.isSuccess) {
-                                "Saved transparent PNG (${exportRes.width}×${exportRes.height})"
-                            } else {
-                                ""
-                            },
-                            lastDelegateUsed = exportRes.delegateUsed ?: it.lastDelegateUsed,
-                            lastResult = exportRes,
-                            message = if (exportRes.isSuccess) {
-                                "Transparent PNG saved to Pictures/FrameScope (${exportRes.width}×${exportRes.height})"
-                            } else {
-                                exportRes.errorMessage
-                            }
-                        )
-                    }
                 } else {
-                    // Video: run real RunningMode.VIDEO frame preview with temporal stability
-                    _uiState.update {
-                        it.copy(
-                            progress = 0.35f,
-                            statusText = "Segmenting video frame at ${formatTimelineMs(currentVideoPositionMs)}…"
-                        )
-                    }
-                    val (frameCutout, mask, delegate) = CutoutMediaProcessor.generatePreviewCutout(
+                    CutoutMediaProcessor.processVideoCutoutToFile(
                         context = appContext,
-                        sourceUri = media.uri,
-                        isVideo = true,
-                        videoPositionMs = currentVideoPositionMs,
+                        media = media,
                         mode = current.selectedMode,
                         snapshot = current.modelSnapshot,
                         edgeSmoothing = current.edgeSmoothing,
-                        temporalStability = current.temporalStability,
-                        previousMask = previousVideoMask,
-                        maxPreviewSide = 960
-                    )
-                    previousVideoMask = mask
-                    updatePreviewBitmap(frameCutout)
+                        temporalStability = current.temporalStability
+                    ) { status, prog ->
+                        _uiState.update { it.copy(statusText = status, progress = prog) }
+                    }
+                }
 
-                    val alphaSupport = CutoutMediaProcessor.probeVideoAlphaSupport()
+                val outFile = result.outputFile
+                if (result.isSuccess && outFile != null && outFile.exists()) {
+                    onMediaProcessed(outFile, result.previewBitmap)
                     _uiState.update {
                         it.copy(
                             isProcessing = false,
                             progress = 1f,
-                            statusText = "Preview ready (${formatTimelineMs(currentVideoPositionMs)} • ${delegate.label})",
-                            lastDelegateUsed = delegate,
-                            videoAlphaSupport = alphaSupport,
-                            message = "Frame cutout ready (${delegate.label}). Save current frame as transparent PNG below."
+                            statusText = "Ready",
+                            lastDelegateUsed = result.delegateUsed ?: it.lastDelegateUsed,
+                            message = null
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isProcessing = false,
+                            progress = 0f,
+                            statusText = "",
+                            message = result.errorMessage ?: "Cutout failed."
                         )
                     }
                 }
@@ -272,79 +199,9 @@ class CutoutToolViewModel(
                         isProcessing = false,
                         progress = 0f,
                         statusText = "",
-                        message = t.message ?: "Cutout processing failed."
+                        message = t.message ?: "Cutout failed."
                     )
                 }
-            }
-        }
-    }
-
-    fun exportCurrentVideoFramePng(media: ImportedMediaInfo, currentVideoPositionMs: Long) {
-        val current = _uiState.value
-        val missing = current.modelSnapshot.missingFor(current.selectedMode)
-        if (missing.isNotEmpty()) {
-            _uiState.update {
-                it.copy(message = "Missing model(s): ${missing.joinToString(", ") { m -> m.expectedFileName }}")
-            }
-            return
-        }
-
-        activeCutoutJob?.cancel()
-        activeCutoutJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isProcessing = true,
-                    progress = 0.25f,
-                    statusText = "Exporting full-resolution transparent frame PNG…"
-                )
-            }
-            val result = CutoutMediaProcessor.exportVideoFrameAsTransparentPng(
-                context = appContext,
-                sourceUri = media.uri,
-                timestampMs = currentVideoPositionMs,
-                mode = current.selectedMode,
-                snapshot = current.modelSnapshot,
-                edgeSmoothing = current.edgeSmoothing,
-                temporalStability = current.temporalStability,
-                previousMask = previousVideoMask
-            )
-            _uiState.update {
-                it.copy(
-                    isProcessing = false,
-                    progress = if (result.isSuccess) 1f else 0f,
-                    statusText = if (result.isSuccess) "Frame saved (${result.width}×${result.height})" else "",
-                    lastResult = result,
-                    lastDelegateUsed = result.delegateUsed ?: it.lastDelegateUsed,
-                    message = if (result.isSuccess) {
-                        "Saved transparent PNG frame to Pictures/FrameScope (${result.width}×${result.height})"
-                    } else {
-                        result.errorMessage
-                    }
-                )
-            }
-        }
-    }
-
-    fun attemptTransparentVideoExport(media: ImportedMediaInfo, trimStartMs: Long, trimEndMs: Long) {
-        val current = _uiState.value
-        viewModelScope.launch {
-            val res = CutoutMediaProcessor.processAndExportVideoCutout(
-                context = appContext,
-                sourceUri = media.uri,
-                trimStartMs = trimStartMs,
-                trimEndMs = trimEndMs,
-                mode = current.selectedMode,
-                snapshot = current.modelSnapshot,
-                edgeSmoothing = current.edgeSmoothing,
-                temporalStability = current.temporalStability
-            ) { status, prog ->
-                _uiState.update { it.copy(statusText = status, progress = prog) }
-            }
-            _uiState.update {
-                it.copy(
-                    lastResult = res,
-                    message = res.errorMessage ?: "Video cutout finished."
-                )
             }
         }
     }
@@ -361,37 +218,13 @@ class CutoutToolViewModel(
         }
     }
 
-    fun clearCutoutPreview() {
-        previousVideoMask = null
-        updatePreviewBitmap(null)
-        _uiState.update {
-            it.copy(
-                lastResult = null,
-                statusText = "",
-                progress = 0f
-            )
-        }
-    }
-
     fun clearMessage() {
         _uiState.update { it.copy(message = null) }
-    }
-
-    private fun updatePreviewBitmap(next: Bitmap?) {
-        val prev = _uiState.value.previewCutoutBitmap
-        _uiState.update { it.copy(previewCutoutBitmap = next) }
-        if (prev != null && prev !== next && !prev.isRecycled) {
-            prev.recycle()
-        }
     }
 
     override fun onCleared() {
         activeCutoutJob?.cancel()
         CutoutSegmenterEngine.releaseAll()
-        val prev = _uiState.value.previewCutoutBitmap
-        if (prev != null && !prev.isRecycled) {
-            prev.recycle()
-        }
         super.onCleared()
     }
 

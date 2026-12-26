@@ -2484,6 +2484,57 @@ class CropToolViewModel(
         )
     }
 
+    /**
+     * Replaces the active workspace media with a processed file (photo PNG or video MP4)
+     * so the result renders directly inside the top Crop Mode preview canvas and exports
+     * seamlessly through the existing Export button.
+     */
+    fun applyProcessedMedia(
+        processedFile: File,
+        overridePreviewBitmap: Bitmap? = null
+    ) {
+        viewModelScope.launch {
+            val newUri = Uri.fromFile(processedFile)
+            val inspected = CropMediaInspector.inspect(appContext, newUri).getOrNull() ?: return@launch
+            val nextPreview = if (inspected.mediaType == CropMediaType.IMAGE) {
+                overridePreviewBitmap ?: ImageCropProcessor.loadPreviewBitmap(appContext, inspected)
+            } else {
+                null
+            }
+            val oldBitmap = _uiState.value.previewBitmap
+            _uiState.update { prev ->
+                val keptImageFormat = prev.selectedImageFormat?.let { current ->
+                    inspected.imageExportOptions.firstOrNull { it.label == current.label }
+                } ?: inspected.imageExportOptions.firstOrNull()
+                val keptVideoFormat = prev.selectedVideoFormat?.let { current ->
+                    inspected.videoExportOptions.firstOrNull { it.label == current.label }
+                } ?: inspected.videoExportOptions.firstOrNull { it.isOriginal && it.supportInfo.isSupported }
+                    ?: inspected.videoExportOptions.firstOrNull()
+                prev.copy(
+                    media = inspected,
+                    previewBitmap = nextPreview,
+                    currentSourceUriString = newUri.toString(),
+                    currentLocalCopyPath = processedFile.absolutePath,
+                    isVideoPlaying = false,
+                    currentVideoPositionMs = 0L,
+                    seekRequestMs = 0L,
+                    trimStartMs = prev.trimStartMs.coerceIn(0L, inspected.durationMs),
+                    trimEndMs = if (inspected.mediaType == CropMediaType.VIDEO) {
+                        prev.trimEndMs.coerceIn(1L, inspected.durationMs)
+                    } else {
+                        inspected.durationMs
+                    },
+                    selectedImageFormat = keptImageFormat,
+                    selectedVideoFormat = keptVideoFormat,
+                    persistedExportedSignature = null
+                ).withDynamicSupport()
+            }
+            if (oldBitmap != null && oldBitmap !== nextPreview && !oldBitmap.isRecycled) {
+                runCatching { oldBitmap.recycle() }
+            }
+        }
+    }
+
     override fun onCleared() {
         runCatching { _uiState.value.previewBitmap?.recycle() }
         recycleMediaThumbnails(_uiState.value)

@@ -280,6 +280,66 @@ object CutoutMaskProcessor {
         return out
     }
 
+    /**
+     * Composites [source] using [mask] onto a solid opaque background (`0xFF00FF00`)
+     * at exact source resolution. Never modifies [source] in place.
+     */
+    fun applyMaskSolidGreen(source: Bitmap, mask: FloatMask): Bitmap {
+        val w = source.width
+        val h = source.height
+        val alignedMask = if (mask.width == w && mask.height == h) {
+            mask
+        } else {
+            sampleRegionBilinear(
+                mask = mask,
+                srcLeft = 0f,
+                srcTop = 0f,
+                srcWidth = mask.width.toFloat(),
+                srcHeight = mask.height.toFloat(),
+                dstWidth = w,
+                dstHeight = h
+            )
+        }
+
+        val safeSrc = if (source.config == Bitmap.Config.ARGB_8888) {
+            source
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val rowPixels = IntArray(w)
+        val mVals = alignedMask.values
+        try {
+            for (y in 0 until h) {
+                safeSrc.getPixels(rowPixels, 0, w, 0, y, w, 1)
+                val rowOffset = y * w
+                for (x in 0 until w) {
+                    val alpha = mVals[rowOffset + x].coerceIn(0f, 1f)
+                    if (alpha <= 0.004f) {
+                        rowPixels[x] = 0xFF00FF00.toInt()
+                    } else if (alpha < 0.996f) {
+                        val px = rowPixels[x]
+                        val srcR = (px ushr 16) and 0xFF
+                        val srcG = (px ushr 8) and 0xFF
+                        val srcB = px and 0xFF
+                        val invA = 1f - alpha
+                        val outR = (srcR * alpha).roundToInt().coerceIn(0, 255)
+                        val outG = (srcG * alpha + 255f * invA).roundToInt().coerceIn(0, 255)
+                        val outB = (srcB * alpha).roundToInt().coerceIn(0, 255)
+                        rowPixels[x] = (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
+                    }
+                }
+                out.setPixels(rowPixels, 0, w, 0, y, w, 1)
+            }
+        } finally {
+            if (safeSrc !== source && !safeSrc.isRecycled) {
+                safeSrc.recycle()
+            }
+        }
+        return out
+    }
+
     private fun sampleRegionBilinear(
         mask: FloatMask,
         srcLeft: Float,

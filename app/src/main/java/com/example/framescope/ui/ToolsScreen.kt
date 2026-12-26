@@ -116,7 +116,7 @@ fun ToolsScreen(
             description = stringResource(R.string.tool_cutout_desc),
             icon = Icons.Rounded.ContentCut,
             testTag = "tool_card_cutout",
-            supportInfo = OptionSupportInfo(true, detailText = "MediaPipe • TFLite • RGBA"),
+            supportInfo = OptionSupportInfo(true, detailText = "MediaPipe • TFLite"),
             onClick = onOpenCutoutTool
         )
     )

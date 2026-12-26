@@ -157,7 +157,7 @@ class CutoutModelManager(private val context: Context) {
                 }
 
                 else -> {
-                    errors += "Unsupported file \"$displayName\". Select a .tflite model or a .zip bundle."
+                    errors += "Not supported"
                 }
             }
         }
@@ -188,10 +188,7 @@ class CutoutModelManager(private val context: Context) {
         currentMap: MutableMap<CutoutModelKind, CutoutModelInfo>
     ): Result<CutoutModelKind> = runCatching {
         val kind = CutoutModelKind.fromFileName(displayName)
-            ?: error(
-                "Unrecognized model file \"$displayName\". Expected one of: " +
-                    CutoutModelKind.entries.joinToString(", ") { it.expectedFileName }
-            )
+            ?: error("Not supported")
 
         val tempFile = File(modelsDir, "${kind.name.lowercase(Locale.US)}_${System.currentTimeMillis()}.tmp")
         val targetFile = File(modelsDir, kind.expectedFileName)
@@ -295,8 +292,7 @@ class CutoutModelManager(private val context: Context) {
         }
 
         if (imported.isEmpty() && errors.isEmpty()) {
-            errors += "No matching cutout models found in ZIP. Expected: " +
-                CutoutModelKind.entries.joinToString(", ") { it.expectedFileName }
+            errors += "Not supported"
         }
         return Triple(imported, skipped, errors)
     }
@@ -336,7 +332,7 @@ class CutoutModelManager(private val context: Context) {
             return "${kind.expectedFileName} exceeds the maximum supported file size."
         }
         if (!hasValidTfliteHeader(file)) {
-            return "${kind.expectedFileName} is not a valid TensorFlow Lite model (missing TFL3 header)."
+            return "Not supported"
         }
         return null
     }

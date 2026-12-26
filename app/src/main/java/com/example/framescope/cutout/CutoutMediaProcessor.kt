@@ -1,112 +1,97 @@
 package com.example.framescope.cutout
 
-import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.media.ExifInterface
+import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.net.Uri
-import android.os.Environment
-import android.provider.MediaStore
+import android.view.Surface
+import com.example.framescope.crop.ImportedMediaInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.nio.ByteBuffer
+import java.util.ArrayDeque
+import kotlin.coroutines.coroutineContext
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
- * Handles full-resolution image cutout export (transparent RGBA PNG),
- * video cutout preview frames (with temporal stability & timestamps),
- * and honest device probing for alpha-channel video encoding.
+ * Result of running the Cutout pipeline directly into a workspace file so it loads
+ * straight into the top Crop Mode preview canvas and exports through the existing
+ * Export button (image -> image, video -> video).
+ */
+data class CutoutWorkspaceResult(
+    val isSuccess: Boolean,
+    val outputFile: File? = null,
+    val previewBitmap: Bitmap? = null,
+    val delegateUsed: CutoutDelegateKind? = null,
+    val errorMessage: String? = null
+)
+
+/**
+ * Processes photos and videos with native MediaPipe `ImageSegmenter` and outputs
+ * directly onto a solid opaque background (`0xFF00FF00`) into workspace files:
+ * - Photos -> full-resolution PNG loaded straight back into the Crop workspace canvas.
+ * - Videos -> frame-by-frame H.264 MP4 preserving original timing, duration, and audio track,
+ *             loaded straight back into the Crop workspace canvas.
  */
 object CutoutMediaProcessor {
 
-    /**
-     * Probes real Android `MediaCodecList` encoders to check if native alpha-channel
-     * video encoding + muxing is available on this device.
-     *
-     * Standard Android `MediaCodec` + `MediaMuxer` (H.264/HEVC MP4 and stock WebM muxer)
-     * do not encode a separate alpha plane (`BlockAdditions` / `AlphaMode=1`).
-     * Rather than silently replacing transparent pixels with black, this method honestly
-     * reports lack of alpha-video encoder support.
-     */
-    fun probeVideoAlphaSupport(): CutoutVideoAlphaSupport {
-        val encoders = runCatching {
-            MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.filter { it.isEncoder }
-        }.getOrDefault(emptyList())
+    private const val MIME_AVC = MediaFormat.MIMETYPE_VIDEO_AVC
+    private const val DEFAULT_FPS = 30
+    private const val MAX_VIDEO_DIM = 1280
 
-        val vp9Encoders = encoders.filter { info ->
-            info.supportedTypes.any { it.equals("video/x-vnd.on2.vp9", ignoreCase = true) }
+    private fun workspaceDir(context: Context): File {
+        return File(context.cacheDir, "cutout_workspace").apply {
+            if (!exists()) mkdirs()
         }
-        val vp8Encoders = encoders.filter { info ->
-            info.supportedTypes.any { it.equals("video/x-vnd.on2.vp8", ignoreCase = true) }
-        }
-
-        val hasAlphaCapableColorFormat = (vp9Encoders + vp8Encoders).any { info ->
-            val mime = info.supportedTypes.firstOrNull {
-                it.equals("video/x-vnd.on2.vp9", true) || it.equals("video/x-vnd.on2.vp8", true)
-            } ?: return@any false
-            val caps = runCatching { info.getCapabilitiesForType(mime) }.getOrNull() ?: return@any false
-            caps.colorFormats.any { fmt ->
-                fmt == MediaCodecInfo.CodecCapabilities.COLOR_Format32bitABGR2101010 ||
-                    fmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatRGBAFlexible
-            }
-        }
-
-        // Note: Even when VP8/VP9 encoders exist, stock Android MediaMuxer does not write
-        // WebM BlockAdditions alpha side-data planes required for true RGBA transparent video.
-        return CutoutVideoAlphaSupport(
-            isSupported = false,
-            codecLabel = when {
-                vp9Encoders.isNotEmpty() -> "VP9 (${vp9Encoders.first().name}) — no muxer alpha plane"
-                vp8Encoders.isNotEmpty() -> "VP8 (${vp8Encoders.first().name}) — no muxer alpha plane"
-                else -> "H.264 / HEVC only (no alpha channel)"
-            },
-            containerLabel = if (hasAlphaCapableColorFormat) "WebM (alpha muxing unavailable)" else "MP4 / WebM (no alpha)",
-            detailMessage = "This device's Android MediaCodec/MediaMuxer stack cannot encode true transparent (RGBA alpha) video. " +
-                "Silent black-background fallback is disabled. You can still preview video cutouts frame-by-frame and save transparent PNG frames."
-        )
     }
 
     /**
-     * Loads the original image at FULL resolution (respecting EXIF orientation, never overwriting source),
-     * runs MediaPipe cutout, and saves a lossless transparent RGBA PNG to app storage + MediaStore Gallery.
+     * Loads the source image at full resolution (respecting EXIF orientation, never overwriting source),
+     * runs MediaPipe cutout, composites onto the cutout background, and saves a lossless PNG
+     * ready to display directly in the top Crop Mode workspace canvas.
      */
-    suspend fun processAndExportImageCutout(
+    suspend fun processImageCutoutToFile(
         context: Context,
         sourceUri: Uri,
         mode: CutoutSelectionMode,
         snapshot: CutoutModelSnapshot,
         edgeSmoothing: Float,
         onStatus: (String, Float) -> Unit
-    ): CutoutRunResult = withContext(Dispatchers.Default) {
+    ): CutoutWorkspaceResult = withContext(Dispatchers.Default) {
         try {
             val missing = snapshot.missingFor(mode)
             if (missing.isNotEmpty()) {
-                return@withContext CutoutRunResult(
+                return@withContext CutoutWorkspaceResult(
                     isSuccess = false,
-                    errorMessage = "Missing required model(s): ${missing.joinToString(", ") { it.expectedFileName }}"
+                    errorMessage = "Missing: ${missing.joinToString(", ") { it.expectedFileName }}"
                 )
             }
 
-            onStatus("Loading full-resolution image…", 0.12f)
+            onStatus("Loading image…", 0.12f)
             val originalBitmap = decodeFullResolutionWithExif(context, sourceUri)
-                ?: return@withContext CutoutRunResult(
+                ?: return@withContext CutoutWorkspaceResult(
                     isSuccess = false,
-                    errorMessage = "Unable to decode source image."
+                    errorMessage = "Unable to decode selected image."
                 )
 
-            val origW = originalBitmap.width
-            val origH = originalBitmap.height
             var cutoutBitmap: Bitmap? = null
             try {
-                onStatus("Running ${mode.descriptor.title}…", 0.40f)
+                onStatus("Processing cutout…", 0.42f)
                 val seg = CutoutSegmenterEngine.segmentImage(
                     context = context,
                     mode = mode,
@@ -115,267 +100,341 @@ object CutoutMediaProcessor {
                     edgeSmoothing = edgeSmoothing
                 )
 
-                onStatus("Applying transparent RGBA mask (${origW}×${origH})…", 0.72f)
-                cutoutBitmap = CutoutMaskProcessor.applyMaskTransparentRgba(originalBitmap, seg.mask)
+                onStatus("Applying cutout…", 0.72f)
+                cutoutBitmap = CutoutMaskProcessor.applyMaskSolidGreen(originalBitmap, seg.mask)
 
-                onStatus("Saving lossless PNG…", 0.88f)
-                val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val fileName = "FrameScope_Cutout_${timestamp}.png"
-                val outDir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "Cutout").apply {
-                    if (!exists()) mkdirs()
-                }
-                val outFile = File(outDir, fileName)
+                onStatus("Updating preview…", 0.90f)
+                val outFile = File(workspaceDir(context), "cutout_${System.currentTimeMillis()}.png")
                 FileOutputStream(outFile).use { fos ->
                     cutoutBitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
                     fos.flush()
                 }
 
-                val galleryUri = savePngToMediaStore(context, outFile, fileName)
-                onStatus("Completed (${origW}×${origH} • ${seg.delegateUsed.label})", 1f)
-                CutoutRunResult(
+                val previewBmp = downscaleCopyIfNeeded(cutoutBitmap, maxSide = 1600)
+                onStatus("Ready", 1f)
+                CutoutWorkspaceResult(
                     isSuccess = true,
-                    outputPath = outFile.absolutePath,
-                    galleryUriString = galleryUri?.toString(),
-                    displayName = fileName,
-                    mimeType = "image/png",
-                    width = origW,
-                    height = origH,
+                    outputFile = outFile,
+                    previewBitmap = previewBmp,
                     delegateUsed = seg.delegateUsed
                 )
             } finally {
                 if (cutoutBitmap != null && !cutoutBitmap.isRecycled) cutoutBitmap.recycle()
                 if (!originalBitmap.isRecycled) originalBitmap.recycle()
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
-            CutoutRunResult(
+            CutoutWorkspaceResult(
                 isSuccess = false,
-                errorMessage = t.message ?: "Cutout image processing failed."
+                errorMessage = t.message ?: "Cutout processing failed."
             )
         }
     }
 
     /**
-     * Generates a single transparent RGBA preview cutout bitmap (for either an image or a video frame)
-     * without mutating the source file.
+     * Processes a video frame-by-frame with MediaPipe `RunningMode.VIDEO` + temporal EMA smoothing,
+     * composites each frame over the cutout background, encodes to MP4 via `MediaCodec` + `MediaMuxer`
+     * preserving original duration, timestamps, and audio track, and writes directly to a workspace MP4
+     * loaded back into the top Crop Mode preview canvas.
      */
-    suspend fun generatePreviewCutout(
+    suspend fun processVideoCutoutToFile(
         context: Context,
-        sourceUri: Uri,
-        isVideo: Boolean,
-        videoPositionMs: Long,
-        mode: CutoutSelectionMode,
-        snapshot: CutoutModelSnapshot,
-        edgeSmoothing: Float,
-        temporalStability: Float,
-        previousMask: FloatMask?,
-        maxPreviewSide: Int = 1080
-    ): Triple<Bitmap, FloatMask, CutoutDelegateKind> = withContext(Dispatchers.Default) {
-        val raw = if (isVideo) {
-            extractVideoFrame(context, sourceUri, videoPositionMs, maxPreviewSide)
-                ?: error("Unable to extract video frame at ${videoPositionMs}ms.")
-        } else {
-            decodeBoundedWithExif(context, sourceUri, maxPreviewSide)
-                ?: error("Unable to decode image for cutout preview.")
-        }
-        try {
-            val seg = if (isVideo) {
-                CutoutSegmenterEngine.segmentVideoFrame(
-                    context = context,
-                    mode = mode,
-                    snapshot = snapshot,
-                    frameBitmap = raw,
-                    timestampMs = videoPositionMs.coerceAtLeast(0L),
-                    previousMask = previousMask,
-                    edgeSmoothing = edgeSmoothing,
-                    temporalStability = temporalStability
-                )
-            } else {
-                CutoutSegmenterEngine.segmentImage(
-                    context = context,
-                    mode = mode,
-                    snapshot = snapshot,
-                    sourceBitmap = raw,
-                    edgeSmoothing = edgeSmoothing
-                )
-            }
-            val rgba = CutoutMaskProcessor.applyMaskTransparentRgba(raw, seg.mask)
-            Triple(rgba, seg.mask, seg.delegateUsed)
-        } finally {
-            if (!raw.isRecycled) raw.recycle()
-        }
-    }
-
-    /**
-     * Exports a transparent PNG frame extracted from a video at [timestampMs] at full video frame resolution.
-     */
-    suspend fun exportVideoFrameAsTransparentPng(
-        context: Context,
-        sourceUri: Uri,
-        timestampMs: Long,
-        mode: CutoutSelectionMode,
-        snapshot: CutoutModelSnapshot,
-        edgeSmoothing: Float,
-        temporalStability: Float,
-        previousMask: FloatMask?
-    ): CutoutRunResult = withContext(Dispatchers.Default) {
-        try {
-            val missing = snapshot.missingFor(mode)
-            if (missing.isNotEmpty()) {
-                return@withContext CutoutRunResult(
-                    isSuccess = false,
-                    errorMessage = "Missing required model(s): ${missing.joinToString(", ") { it.expectedFileName }}"
-                )
-            }
-
-            val fullFrame = extractVideoFrame(context, sourceUri, timestampMs, maxSide = 0)
-                ?: return@withContext CutoutRunResult(
-                    isSuccess = false,
-                    errorMessage = "Unable to decode video frame."
-                )
-
-            val w = fullFrame.width
-            val h = fullFrame.height
-            var cutout: Bitmap? = null
-            try {
-                CutoutSegmenterEngine.resetVideoSegmenters()
-                val seg = CutoutSegmenterEngine.segmentVideoFrame(
-                    context = context,
-                    mode = mode,
-                    snapshot = snapshot,
-                    frameBitmap = fullFrame,
-                    timestampMs = timestampMs.coerceAtLeast(0L),
-                    previousMask = previousMask,
-                    edgeSmoothing = edgeSmoothing,
-                    temporalStability = temporalStability
-                )
-                cutout = CutoutMaskProcessor.applyMaskTransparentRgba(fullFrame, seg.mask)
-                val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val fileName = "FrameScope_CutoutFrame_${ts}.png"
-                val outDir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "Cutout").apply {
-                    if (!exists()) mkdirs()
-                }
-                val outFile = File(outDir, fileName)
-                FileOutputStream(outFile).use { fos ->
-                    cutout.compress(Bitmap.CompressFormat.PNG, 100, fos)
-                    fos.flush()
-                }
-                val galleryUri = savePngToMediaStore(context, outFile, fileName)
-                CutoutRunResult(
-                    isSuccess = true,
-                    outputPath = outFile.absolutePath,
-                    galleryUriString = galleryUri?.toString(),
-                    displayName = fileName,
-                    mimeType = "image/png",
-                    width = w,
-                    height = h,
-                    delegateUsed = seg.delegateUsed
-                )
-            } finally {
-                if (cutout != null && !cutout.isRecycled) cutout.recycle()
-                if (!fullFrame.isRecycled) fullFrame.recycle()
-            }
-        } catch (t: Throwable) {
-            CutoutRunResult(
-                isSuccess = false,
-                errorMessage = t.message ?: "Failed to export video frame cutout."
-            )
-        }
-    }
-
-    /**
-     * Checks whether alpha video encoding is supported; never silently outputs black background.
-     */
-    suspend fun processAndExportVideoCutout(
-        context: Context,
-        sourceUri: Uri,
-        trimStartMs: Long,
-        trimEndMs: Long,
+        media: ImportedMediaInfo,
         mode: CutoutSelectionMode,
         snapshot: CutoutModelSnapshot,
         edgeSmoothing: Float,
         temporalStability: Float,
         onStatus: (String, Float) -> Unit
-    ): CutoutRunResult = withContext(Dispatchers.Default) {
+    ): CutoutWorkspaceResult = withContext(Dispatchers.Default) {
         val missing = snapshot.missingFor(mode)
         if (missing.isNotEmpty()) {
-            return@withContext CutoutRunResult(
+            return@withContext CutoutWorkspaceResult(
                 isSuccess = false,
-                errorMessage = "Missing required model(s): ${missing.joinToString(", ") { it.expectedFileName }}"
+                errorMessage = "Missing: ${missing.joinToString(", ") { it.expectedFileName }}"
             )
         }
 
-        val alphaSupport = probeVideoAlphaSupport()
-        if (!alphaSupport.isSupported) {
-            return@withContext CutoutRunResult(
-                isSuccess = false,
-                alphaVideoUnsupported = true,
-                errorMessage = alphaSupport.detailMessage
-            )
-        }
+        val durationMs = media.durationMs.coerceAtLeast(100L)
+        val sourceFps = media.fps.let { if (it in 10..60) it else DEFAULT_FPS }
+        val targetFps = sourceFps.coerceIn(15, 30)
+        val totalFrames = ((durationMs * targetFps) / 1000L).toInt().coerceAtLeast(1)
 
-        // Guard in case future Android / codec stack adds native alpha muxing
-        onStatus("Alpha video encoder not implemented for ${alphaSupport.codecLabel}.", 0f)
-        CutoutRunResult(
-            isSuccess = false,
-            alphaVideoUnsupported = true,
-            errorMessage = alphaSupport.detailMessage
-        )
+        val srcW = media.displayWidth.coerceAtLeast(2)
+        val srcH = media.displayHeight.coerceAtLeast(2)
+        val maxSrcDim = max(srcW, srcH)
+        val scale = if (maxSrcDim > MAX_VIDEO_DIM) MAX_VIDEO_DIM.toFloat() / maxSrcDim.toFloat() else 1f
+        val outW = ((srcW * scale).roundToInt() and 1.inv()).coerceIn(64, MAX_VIDEO_DIM)
+        val outH = ((srcH * scale).roundToInt() and 1.inv()).coerceIn(64, MAX_VIDEO_DIM)
+        val bitrateBps = (media.originalBitrateBps?.toInt() ?: estimateBitrate(outW, outH, targetFps))
+            .coerceIn(2_000_000, 20_000_000)
+
+        val outFile = File(workspaceDir(context), "cutout_${System.currentTimeMillis()}.mp4")
+        var retriever: MediaMetadataRetriever? = null
+        var encoder: MediaCodec? = null
+        var inputSurface: Surface? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        var audioExtractor: MediaExtractor? = null
+        var videoTrackIndex = -1
+        var audioTrackIndex = -1
+        var usedDelegate: CutoutDelegateKind? = null
+
+        try {
+            onStatus("Preparing video cutout…", 0.03f)
+            CutoutSegmenterEngine.resetVideoSegmenters()
+
+            retriever = MediaMetadataRetriever().apply {
+                setDataSource(context, media.uri)
+            }
+
+            val codecName = selectBestAvcEncoder()
+            val videoFormat = MediaFormat.createVideoFormat(MIME_AVC, outW, outH).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+                setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+
+            encoder = if (codecName != null) {
+                MediaCodec.createByCodecName(codecName)
+            } else {
+                MediaCodec.createEncoderByType(MIME_AVC)
+            }
+            encoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            inputSurface = encoder.createInputSurface()
+            encoder.start()
+
+            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+            var audioFormat: MediaFormat? = null
+            runCatching {
+                val ex = MediaExtractor()
+                ex.setDataSource(context, media.uri, null)
+                for (i in 0 until ex.trackCount) {
+                    val fmt = ex.getTrackFormat(i)
+                    val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (mime.startsWith("audio/mp4a-latm") || mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+                        audioFormat = fmt
+                        ex.selectTrack(i)
+                        audioExtractor = ex
+                        break
+                    }
+                }
+                if (audioFormat == null) ex.release()
+            }
+
+            val bufferInfo = MediaCodec.BufferInfo()
+            val dstRect = Rect(0, 0, outW, outH)
+            val ptsQueue = ArrayDeque<Long>()
+            val frameDurationUs = 1_000_000L / targetFps
+            var lastWrittenPtsUs = -1L
+
+            val activeMuxer = muxer
+            fun drainEncoder(endOfStream: Boolean) {
+                if (endOfStream) {
+                    encoder.signalEndOfInputStream()
+                }
+                while (true) {
+                    val status = encoder.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
+                    when {
+                        status == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (!endOfStream) break
+                        }
+                        status == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            if (!muxerStarted) {
+                                videoTrackIndex = activeMuxer.addTrack(encoder.outputFormat)
+                                if (audioFormat != null) {
+                                    audioTrackIndex = runCatching { activeMuxer.addTrack(audioFormat!!) }.getOrDefault(-1)
+                                }
+                                activeMuxer.start()
+                                muxerStarted = true
+                            }
+                        }
+                        status >= 0 -> {
+                            val encoded = encoder.getOutputBuffer(status)
+                            if (encoded != null && bufferInfo.size > 0 && muxerStarted) {
+                                if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                                    encoded.position(bufferInfo.offset)
+                                    encoded.limit(bufferInfo.offset + bufferInfo.size)
+                                    val queuedPts = if (ptsQueue.isNotEmpty()) {
+                                        ptsQueue.removeFirst()
+                                    } else {
+                                        (lastWrittenPtsUs + frameDurationUs).coerceAtLeast(0L)
+                                    }
+                                    val monotonicPts = if (queuedPts <= lastWrittenPtsUs) {
+                                        lastWrittenPtsUs + 1_000L
+                                    } else {
+                                        queuedPts
+                                    }
+                                    bufferInfo.presentationTimeUs = monotonicPts
+                                    lastWrittenPtsUs = monotonicPts
+                                    activeMuxer.writeSampleData(videoTrackIndex, encoded, bufferInfo)
+                                }
+                            }
+                            encoder.releaseOutputBuffer(status, false)
+                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            var previousMask: FloatMask? = null
+            var lastValidCutout: Bitmap? = null
+
+            for (frameIdx in 0 until totalFrames) {
+                if (!coroutineContext.isActive) {
+                    throw CancellationException("Cutout cancelled.")
+                }
+
+                val timestampMs = ((frameIdx.toLong() * durationMs) / totalFrames.toLong()).coerceIn(0L, durationMs)
+                val timestampUs = timestampMs * 1_000L
+                val rawFrame = runCatching {
+                    retriever.getFrameAtTime(timestampUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: retriever.getFrameAtTime(timestampUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }.getOrNull()
+
+                val frameToDraw: Bitmap
+                if (rawFrame != null) {
+                    val sizedFrame = if (rawFrame.width == outW && rawFrame.height == outH) {
+                        rawFrame
+                    } else {
+                        val scaled = Bitmap.createScaledBitmap(rawFrame, outW, outH, true)
+                        if (scaled !== rawFrame) rawFrame.recycle()
+                        scaled
+                    }
+                    try {
+                        val seg = CutoutSegmenterEngine.segmentVideoFrame(
+                            context = context,
+                            mode = mode,
+                            snapshot = snapshot,
+                            frameBitmap = sizedFrame,
+                            timestampMs = timestampMs,
+                            previousMask = previousMask,
+                            edgeSmoothing = edgeSmoothing,
+                            temporalStability = temporalStability
+                        )
+                        usedDelegate = seg.delegateUsed
+                        previousMask = seg.mask
+                        val greenFrame = CutoutMaskProcessor.applyMaskSolidGreen(sizedFrame, seg.mask)
+                        if (lastValidCutout != null && lastValidCutout !== greenFrame && !lastValidCutout.isRecycled) {
+                            lastValidCutout.recycle()
+                        }
+                        lastValidCutout = greenFrame
+                        frameToDraw = greenFrame
+                    } finally {
+                        if (!sizedFrame.isRecycled) sizedFrame.recycle()
+                    }
+                } else if (lastValidCutout != null && !lastValidCutout.isRecycled) {
+                    frameToDraw = lastValidCutout
+                } else {
+                    continue
+                }
+
+                ptsQueue.addLast(timestampUs)
+                val surfaceCanvas = inputSurface.lockCanvas(dstRect)
+                try {
+                    surfaceCanvas.drawBitmap(frameToDraw, null, dstRect, null)
+                } finally {
+                    inputSurface.unlockCanvasAndPost(surfaceCanvas)
+                }
+
+                drainEncoder(endOfStream = false)
+
+                if (frameIdx % 2 == 0 || frameIdx == totalFrames - 1) {
+                    val prog = 0.05f + ((frameIdx + 1).toFloat() / totalFrames.toFloat()) * 0.85f
+                    onStatus("Processing video (${frameIdx + 1}/$totalFrames)…", prog)
+                }
+            }
+
+            if (lastValidCutout != null && !lastValidCutout.isRecycled) {
+                lastValidCutout.recycle()
+                lastValidCutout = null
+            }
+
+            drainEncoder(endOfStream = true)
+
+            if (muxerStarted && audioTrackIndex >= 0 && audioExtractor != null) {
+                onStatus("Syncing audio…", 0.94f)
+                val ex = audioExtractor!!
+                val audioBuf = ByteBuffer.allocate(256 * 1024)
+                val audioInfo = MediaCodec.BufferInfo()
+                while (coroutineContext.isActive) {
+                    val size = ex.readSampleData(audioBuf, 0)
+                    if (size < 0) break
+                    val ptsUs = ex.sampleTime
+                    if (ptsUs > durationMs * 1_000L + 50_000L) break
+                    audioInfo.offset = 0
+                    audioInfo.size = size
+                    audioInfo.presentationTimeUs = ptsUs.coerceAtLeast(0L)
+                    audioInfo.flags = ex.sampleFlags
+                    muxer.writeSampleData(audioTrackIndex, audioBuf, audioInfo)
+                    ex.advance()
+                }
+            }
+
+            if (muxerStarted) {
+                runCatching { muxer.stop() }
+            }
+            runCatching { muxer.release() }
+            muxer = null
+
+            onStatus("Ready", 1f)
+            CutoutWorkspaceResult(
+                isSuccess = true,
+                outputFile = outFile,
+                previewBitmap = null,
+                delegateUsed = usedDelegate
+            )
+        } catch (ce: CancellationException) {
+            runCatching { outFile.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { outFile.delete() }
+            CutoutWorkspaceResult(
+                isSuccess = false,
+                errorMessage = t.message ?: "Video cutout processing failed."
+            )
+        } finally {
+            runCatching { retriever?.release() }
+            runCatching { audioExtractor?.release() }
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { inputSurface?.release() }
+            runCatching { if (muxerStarted) muxer?.stop() }
+            runCatching { muxer?.release() }
+        }
     }
 
-    private fun extractVideoFrame(
-        context: Context,
-        uri: Uri,
-        timestampMs: Long,
-        maxSide: Int
-    ): Bitmap? {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(context, uri)
-            val raw = retriever.getFrameAtTime(
-                timestampMs.coerceAtLeast(0L) * 1000L,
-                MediaMetadataRetriever.OPTION_CLOSEST
-            ) ?: retriever.getFrameAtTime(
-                timestampMs.coerceAtLeast(0L) * 1000L,
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-            ) ?: return null
+    private fun selectBestAvcEncoder(): String? {
+        return runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .firstOrNull { info ->
+                    info.isEncoder && info.supportedTypes.any { it.equals(MIME_AVC, ignoreCase = true) }
+                }?.name
+        }.getOrNull()
+    }
 
-            if (maxSide <= 0 || (raw.width <= maxSide && raw.height <= maxSide)) {
-                raw
-            } else {
-                val scale = maxSide.toFloat() / maxOf(raw.width, raw.height).toFloat()
-                val nw = (raw.width * scale).toInt().coerceAtLeast(1)
-                val nh = (raw.height * scale).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(raw, nw, nh, true)
-                if (scaled !== raw) raw.recycle()
-                scaled
-            }
-        } catch (_: Throwable) {
-            null
-        } finally {
-            runCatching { retriever.release() }
+    private fun estimateBitrate(width: Int, height: Int, fps: Int): Int {
+        val pixels = width.toLong() * height.toLong()
+        return ((pixels * fps * 0.14).toLong()).coerceIn(2_500_000L, 18_000_000L).toInt()
+    }
+
+    private fun downscaleCopyIfNeeded(source: Bitmap, maxSide: Int): Bitmap {
+        val longest = max(source.width, source.height)
+        if (longest <= maxSide) {
+            return source.copy(Bitmap.Config.ARGB_8888, false)
         }
+        val scale = maxSide.toFloat() / longest.toFloat()
+        val nw = (source.width * scale).roundToInt().coerceAtLeast(1)
+        val nh = (source.height * scale).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, nw, nh, true)
     }
 
     private fun decodeFullResolutionWithExif(context: Context, uri: Uri): Bitmap? {
-        return decodeBoundedWithExif(context, uri, maxSide = 0)
-    }
-
-    private fun decodeBoundedWithExif(context: Context, uri: Uri, maxSide: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        var sampleSize = 1
-        if (maxSide > 0) {
-            while (maxOf(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > maxSide * 2) {
-                sampleSize *= 2
-            }
-        }
-
         val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inMutable = false
         }
@@ -410,17 +469,6 @@ object CutoutMediaProcessor {
             }
         }
 
-        if (maxSide > 0 && maxOf(bitmap.width, bitmap.height) > maxSide) {
-            val scale = maxSide.toFloat() / maxOf(bitmap.width, bitmap.height).toFloat()
-            val nw = (bitmap.width * scale).toInt().coerceAtLeast(1)
-            val nh = (bitmap.height * scale).toInt().coerceAtLeast(1)
-            val scaled = Bitmap.createScaledBitmap(bitmap, nw, nh, true)
-            if (scaled !== bitmap) {
-                bitmap.recycle()
-                bitmap = scaled
-            }
-        }
-
         return if (bitmap.config == Bitmap.Config.ARGB_8888) {
             bitmap
         } else {
@@ -428,26 +476,5 @@ object CutoutMediaProcessor {
             bitmap.recycle()
             argb
         }
-    }
-
-    private fun savePngToMediaStore(context: Context, file: File, displayName: String): Uri? {
-        return runCatching {
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/FrameScope")
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { inp -> inp.copyTo(out) }
-                out.flush()
-            }
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            uri
-        }.getOrNull()
     }
 }
