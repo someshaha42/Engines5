@@ -2503,9 +2503,19 @@ class CropToolViewModel(
             }
             val oldBitmap = _uiState.value.previewBitmap
             _uiState.update { prev ->
-                val keptImageFormat = prev.selectedImageFormat?.let { current ->
-                    inspected.imageExportOptions.firstOrNull { it.label == current.label }
-                } ?: inspected.imageExportOptions.firstOrNull()
+                val hasTransparency = inspected.mediaType == CropMediaType.IMAGE &&
+                    (nextPreview?.hasAlpha() == true)
+                val keptImageFormat = if (hasTransparency) {
+                    inspected.imageExportOptions.firstOrNull {
+                        it.label.equals("PNG", ignoreCase = true)
+                    } ?: prev.selectedImageFormat?.let { current ->
+                        inspected.imageExportOptions.firstOrNull { it.label == current.label }
+                    } ?: inspected.imageExportOptions.firstOrNull()
+                } else {
+                    prev.selectedImageFormat?.let { current ->
+                        inspected.imageExportOptions.firstOrNull { it.label == current.label }
+                    } ?: inspected.imageExportOptions.firstOrNull()
+                }
                 val keptVideoFormat = prev.selectedVideoFormat?.let { current ->
                     inspected.videoExportOptions.firstOrNull { it.label == current.label }
                 } ?: inspected.videoExportOptions.firstOrNull { it.isOriginal && it.supportInfo.isSupported }

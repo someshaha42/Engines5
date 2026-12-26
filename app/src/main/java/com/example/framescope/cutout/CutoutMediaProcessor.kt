@@ -101,7 +101,7 @@ object CutoutMediaProcessor {
                 )
 
                 onStatus("Applying cutout…", 0.72f)
-                cutoutBitmap = CutoutMaskProcessor.applyMaskSolidGreen(originalBitmap, seg.mask)
+                cutoutBitmap = CutoutMaskProcessor.applyMaskTransparentRgba(originalBitmap, seg.mask)
 
                 onStatus("Updating preview…", 0.90f)
                 val outFile = File(workspaceDir(context), "cutout_${System.currentTimeMillis()}.png")

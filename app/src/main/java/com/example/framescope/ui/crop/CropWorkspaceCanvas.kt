@@ -671,6 +671,27 @@ fun CropWorkspaceCanvas(
                 ) {
                     if (media.mediaType == CropMediaType.IMAGE && previewBitmap != null) {
                         val imageBitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() }
+                        val showTransparencyGrid = remember(media.uri, previewBitmap) {
+                            media.uri.path?.contains("/cutout_workspace/") == true && previewBitmap.hasAlpha()
+                        }
+                        if (showTransparencyGrid) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val cell = 12.dp.toPx()
+                                val cols = (size.width / cell).toInt() + 1
+                                val rows = (size.height / cell).toInt() + 1
+                                val light = Color(0xFFDCE3EC)
+                                val dark = Color(0xFFBAC5D4)
+                                for (r in 0 until rows) {
+                                    for (c in 0 until cols) {
+                                        drawRect(
+                                            color = if ((r + c) % 2 == 0) light else dark,
+                                            topLeft = Offset(c * cell, r * cell),
+                                            size = Size(cell, cell)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         Image(
                             bitmap = imageBitmap,
                             contentDescription = media.displayName,

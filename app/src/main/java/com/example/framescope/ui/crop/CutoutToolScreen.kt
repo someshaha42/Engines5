@@ -206,6 +206,10 @@ fun CutoutToolScreen(
         }
     }
 
+    LaunchedEffect(state.media?.uri) {
+        state.media?.let { cutoutViewModel.registerActiveMedia(it) }
+    }
+
     LaunchedEffect(state.showImportPanel) {
         if (state.showImportPanel) {
             activeFloatingSlider = ActiveFloatingCutoutSlider.NONE
@@ -1009,7 +1013,7 @@ fun CutoutToolScreen(
                                     missingForSelectedMode = cutoutState.modelSnapshot.missingFor(cutoutState.selectedMode),
                                     onStart = {
                                         cutoutViewModel.startCutout(
-                                            media = media,
+                                            fallbackMedia = media,
                                             onMediaProcessed = { processedFile, previewBmp ->
                                                 viewModel.applyProcessedMedia(processedFile, previewBmp)
                                             }
@@ -1027,11 +1031,18 @@ fun CutoutToolScreen(
                                     }
                                 )
 
-                                // 3. Choose Model switcher
+                                // 3. Choose Model switcher (re-processes from original untouched media)
                                 CutoutChooseModelCard(
                                     selectedMode = cutoutState.selectedMode,
                                     snapshot = cutoutState.modelSnapshot,
-                                    onSelectMode = cutoutViewModel::selectMode
+                                    onSelectMode = { nextMode ->
+                                        cutoutViewModel.selectMode(
+                                            mode = nextMode,
+                                            onMediaProcessed = { processedFile, previewBmp ->
+                                                viewModel.applyProcessedMedia(processedFile, previewBmp)
+                                            }
+                                        )
+                                    }
                                 )
 
                                 // 4. Edge Smoothing & Temporal Stability
