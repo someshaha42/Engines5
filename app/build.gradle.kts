@@ -78,7 +78,7 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui.compose)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.whisper.android)
+    implementation(files("libs/whisper-android-1.0.0.aar"))
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
