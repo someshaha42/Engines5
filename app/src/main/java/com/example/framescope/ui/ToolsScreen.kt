@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.Icon
@@ -68,7 +69,8 @@ private data class ToolEntry(
 fun ToolsScreen(
     onOpenCropTool: () -> Unit,
     onOpenGreenScreenTool: () -> Unit,
-    onOpenCaptionTool: () -> Unit
+    onOpenCaptionTool: () -> Unit,
+    onOpenCutoutTool: () -> Unit
 ) {
     val context = LocalContext.current
     val cropSupport by produceState(
@@ -107,6 +109,15 @@ fun ToolsScreen(
             testTag = "tool_card_caption",
             supportInfo = OptionSupportInfo(true, detailText = "TinyASR • SRT • #00FF00"),
             onClick = onOpenCaptionTool
+        ),
+        ToolEntry(
+            id = "google_cutout",
+            title = stringResource(R.string.tool_cutout_title),
+            description = stringResource(R.string.tool_cutout_desc),
+            icon = Icons.Rounded.ContentCut,
+            testTag = "tool_card_cutout",
+            supportInfo = OptionSupportInfo(true, detailText = "MediaPipe • TFLite • RGBA"),
+            onClick = onOpenCutoutTool
         )
     )
 

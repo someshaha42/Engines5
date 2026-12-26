@@ -53,6 +53,9 @@
     <string name="tool_caption_title">Caption 👀</string>
     <string name="tool_caption_desc">Offline Speech to Caption (Whisper GGML .bin), 6 animations, SRT &amp; solid #00FF00 export</string>
     <string name="caption_tool_title">Caption 👀</string>
+    <string name="tool_cutout_title">Google Cutout</string>
+    <string name="tool_cutout_desc">Crop Mode workspace with on-device MediaPipe cutout (Selfie &amp; Multiclass + Hair)</string>
+    <string name="cutout_tool_title">Google Cutout</string>
     <string name="export_notification_channel_name">Media Export</string>
     <string name="export_notification_title">Exporting Media</string>
     <string name="export_notification_cancel">Cancel</string>

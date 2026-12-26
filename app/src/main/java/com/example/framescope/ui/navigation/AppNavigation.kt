@@ -17,6 +17,7 @@ import com.example.framescope.ui.RecordedVideosScreen
 import com.example.framescope.ui.VideoPlayerScreen
 import com.example.framescope.ui.crop.CaptionToolScreen
 import com.example.framescope.ui.crop.CropToolScreen
+import com.example.framescope.ui.crop.CutoutToolScreen
 import com.example.framescope.ui.crop.GreenScreenToolScreen
 import com.example.framescope.ui.welcome.WelcomeScreen
 import kotlinx.serialization.Serializable
@@ -44,6 +45,9 @@ data object GreenScreenToolRoute
 
 @Serializable
 data object CaptionToolRoute
+
+@Serializable
+data object CutoutToolRoute
 
 @Composable
 fun FrameScopeNavHost(application: FrameScopeApplication) {
@@ -88,7 +92,8 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
                 onOpenRecordedVideos = { navController.navigate(RecordedVideosRoute) },
                 onOpenCropTool = { navController.navigate(CropToolRoute) },
                 onOpenGreenScreenTool = { navController.navigate(GreenScreenToolRoute) },
-                onOpenCaptionTool = { navController.navigate(CaptionToolRoute) }
+                onOpenCaptionTool = { navController.navigate(CaptionToolRoute) },
+                onOpenCutoutTool = { navController.navigate(CutoutToolRoute) }
             )
         }
 
@@ -137,6 +142,15 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
 
         composable<CaptionToolRoute> {
             CaptionToolScreen(
+                onBack = { navController.popBackStack() },
+                onPlayVideo = { filePath ->
+                    navController.navigate(VideoPlayerRoute(filePath = filePath))
+                }
+            )
+        }
+
+        composable<CutoutToolRoute> {
+            CutoutToolScreen(
                 onBack = { navController.popBackStack() },
                 onPlayVideo = { filePath ->
                     navController.navigate(VideoPlayerRoute(filePath = filePath))
