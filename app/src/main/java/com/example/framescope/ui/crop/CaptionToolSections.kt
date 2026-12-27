@@ -1,5 +1,10 @@
 package com.example.framescope.ui.crop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -662,14 +667,31 @@ internal fun SpeechAndExportCard(
 }
 
 /**
- * 5. EXACTLY the 6 requested Animation Styles
+ * 5. All 10 Caption Animation Styles with conditional top-right color palette swatch
+ * (visible ONLY when the selected animation style uses an accent color: Casual Display, Scrawl).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AnimationStyleCard(
     selected: CaptionAnimationStyle,
-    onSelect: (CaptionAnimationStyle) -> Unit
+    accentColorArgb: Int,
+    onSelect: (CaptionAnimationStyle) -> Unit,
+    onAccentColorChange: (Int) -> Unit,
+    onOpenColorPicker: () -> Unit = {}
 ) {
+    var showColorPicker by remember { mutableStateOf(false) }
+
+    if (showColorPicker && selected.usesAccentColor) {
+        CaptionColorPickerDialog(
+            initialColorArgb = accentColorArgb,
+            onDismiss = { showColorPicker = false },
+            onApply = { argb ->
+                onAccentColorChange(argb)
+                showColorPicker = false
+            }
+        )
+    }
+
     NeumorphicGlassCard(
         cornerRadius = 18.dp,
         elevation = 5.dp,
@@ -681,11 +703,35 @@ internal fun AnimationStyleCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "Animation Style (6 Modes)",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = FrameScopeColors.TextPrimary
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Animation Style (${CaptionAnimationStyle.entries.size} Modes)",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = FrameScopeColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                AnimatedVisibility(
+                    visible = selected.usesAccentColor,
+                    enter = fadeIn() + scaleIn(initialScale = 0.8f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.8f)
+                ) {
+                    ColorSwatchButton(
+                        colorArgb = accentColorArgb,
+                        contentDescription = "${selected.label} color",
+                        testTag = "caption_animation_color_box",
+                        onClick = {
+                            onOpenColorPicker()
+                            showColorPicker = true
+                        }
+                    )
+                }
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)

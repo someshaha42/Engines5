@@ -31,20 +31,18 @@ data class RenderCaptionRow(
  * 1) The live Compose preview canvas (100% WYSIWYG)
  * 2) The solid #00FF00 Green Screen MP4 video exporter
  *
- * Implements EXACTLY the 6 requested animation styles synchronized to actual
+ * Implements all 10 caption animation styles synchronized to actual
  * word and caption timestamps:
- *   - Normal
- *   - Pop
- *   - Stacked (Default)
- *   - Letter By Letter
- *   - Expanding
- *   - Word Fade
+ *   - Normal, Pop, Stacked (Default), Letter By Letter, Expanding, Word Fade
+ *   - Headlines, Short Hand, Casual Display (custom accent pill), Scrawl (custom accent word)
  */
 object CaptionCanvasRenderer {
 
     const val SOLID_GREEN_COLOR: Int = 0xFF00FF00.toInt()
 
     private val defaultBoldTypeface: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    private val defaultSerifBoldTypeface: Typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    private val defaultBoldItalicTypeface: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = defaultBoldTypeface
@@ -62,6 +60,10 @@ object CaptionCanvasRenderer {
         textAlign = Paint.Align.LEFT
         style = Paint.Style.FILL
     }
+    private val accentBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val accentBoxRect = RectF()
     private val guideRect = RectF()
 
     private data class FontRun(val text: String, val isEmoji: Boolean)
@@ -253,22 +255,45 @@ object CaptionCanvasRenderer {
         val rows = computeVisibleRows(segments, positionMs, config)
         if (rows.isEmpty()) return
 
-        val resolvedTextTf = textTypeface ?: defaultBoldTypeface
+        val isSingleWordStyle = config.animationStyle == CaptionAnimationStyle.HEADLINES ||
+            config.animationStyle == CaptionAnimationStyle.SHORT_HAND
+        val isItalicStyle = config.animationStyle == CaptionAnimationStyle.SHORT_HAND ||
+            config.animationStyle == CaptionAnimationStyle.SCRAWL
+
+        val resolvedTextTf = textTypeface ?: when (config.animationStyle) {
+            CaptionAnimationStyle.HEADLINES -> defaultSerifBoldTypeface
+            CaptionAnimationStyle.SHORT_HAND,
+            CaptionAnimationStyle.SCRAWL -> defaultBoldItalicTypeface
+            else -> defaultBoldTypeface
+        }
+        val extraSkewX = if (isItalicStyle && textTypeface != null) -0.15f else 0f
         val resolvedEmojiTf = emojiTypeface
 
         val baseDim = min(width, height).toFloat().coerceAtLeast(120f)
         // Unrestricted zoom: caller enforces maxSafeScale
         val userScale = config.transform.scale.coerceAtLeast(0.15f)
-        val baseFontPx = ((baseDim * (config.fontSizeSp / 340f)).coerceAtLeast(12f) * userScale).coerceAtLeast(6f)
+        val styleFontBoost = when (config.animationStyle) {
+            CaptionAnimationStyle.HEADLINES -> 1.18f
+            CaptionAnimationStyle.SHORT_HAND -> 1.12f
+            else -> 1f
+        }
+        val baseFontPx = ((baseDim * (config.fontSizeSp / 340f)).coerceAtLeast(12f) * userScale * styleFontBoost).coerceAtLeast(6f)
 
         textPaint.letterSpacing = 0f
+        textPaint.textSkewX = extraSkewX
         textPaint.textSize = baseFontPx
         textPaint.typeface = resolvedTextTf
 
         // Map Stroke slider (0..100) cleanly to crisp rounded outer outline width
         val strokeFraction = (config.strokeWidth.coerceIn(0f, 100f) / 100f) * 0.34f
-        val strokePx = if (config.strokeWidth > 0.5f) max(1f, baseFontPx * strokeFraction) else 0f
+        val userStrokePx = if (config.strokeWidth > 0.5f) max(1f, baseFontPx * strokeFraction) else 0f
+        val strokePx = when (config.animationStyle) {
+            CaptionAnimationStyle.SHORT_HAND -> max(userStrokePx, baseFontPx * 0.16f)
+            CaptionAnimationStyle.HEADLINES -> max(userStrokePx, baseFontPx * 0.09f)
+            else -> userStrokePx
+        }
         strokePaint.letterSpacing = 0f
+        strokePaint.textSkewX = extraSkewX
         strokePaint.textSize = baseFontPx
         strokePaint.typeface = resolvedTextTf
         strokePaint.strokeWidth = strokePx
@@ -279,6 +304,7 @@ object CaptionCanvasRenderer {
         val shadowDx = config.shadowOffsetX.coerceIn(-1f, 1f) * baseFontPx * 0.28f
         val shadowDy = config.shadowOffsetY.coerceIn(-1f, 1f) * baseFontPx * 0.28f
         shadowPaint.letterSpacing = 0f
+        shadowPaint.textSkewX = extraSkewX
         shadowPaint.textSize = baseFontPx
         shadowPaint.typeface = resolvedTextTf
 
@@ -291,8 +317,21 @@ object CaptionCanvasRenderer {
             val rowOffsetFromActive: Int
         )
 
+        // Headlines & Short Hand display one centered word at a time matching reference animations
+        val effectiveRows: List<RenderCaptionRow> = if (isSingleWordStyle) {
+            val activeToken = rows.flatMap { it.words }.firstOrNull { it.isActive }
+                ?: rows.firstOrNull()?.words?.firstOrNull()
+            if (activeToken != null) {
+                listOf(RenderCaptionRow(words = listOf(activeToken), rowOffsetFromActive = 0))
+            } else {
+                emptyList()
+            }
+        } else {
+            rows
+        }
+
         // Strictly 1 visual line per RenderCaptionRow so row count never changes when zooming
-        val finalLines: List<List<LaidOutToken>> = rows.map { row ->
+        val finalLines: List<List<LaidOutToken>> = effectiveRows.map { row ->
             row.words.map { token ->
                 LaidOutToken(
                     token = token,
@@ -339,6 +378,8 @@ object CaptionCanvasRenderer {
                 val rowOffset = item.rowOffsetFromActive
                 val isHighlighted = tok.isActive
                 val baseColor = when {
+                    config.animationStyle == CaptionAnimationStyle.SCRAWL && tok.isActive ->
+                        config.scrawlColorArgb
                     isHighlighted -> whiteColor
                     rowOffset != 0 -> mutedWhite
                     else -> whiteColor
@@ -349,6 +390,8 @@ object CaptionCanvasRenderer {
                 var scaleX = 1f
                 var scaleY = 1f
                 var translateY = 0f
+                var rotationDeg = 0f
+                var drawAccentPill = false
                 var alpha = if (rowOffset != 0) 0.62f else 1f
                 var drawnText = tok.displayText
                 var letterSpacing = 0f
@@ -426,20 +469,67 @@ object CaptionCanvasRenderer {
                             alpha = if (rowOffset == 0) 0.92f else 0.58f
                         }
                     }
+
+                    CaptionAnimationStyle.HEADLINES -> {
+                        val ease = easeOutCubic((p * 4.0f).coerceIn(0f, 1f))
+                        scaleX = 0.93f + 0.07f * ease
+                        scaleY = 0.93f + 0.07f * ease
+                        alpha = 1f
+                    }
+
+                    CaptionAnimationStyle.SHORT_HAND -> {
+                        val pop = computePopScale(p)
+                        scaleX = pop
+                        scaleY = pop
+                        // Subtle alternating playful tilt per word
+                        rotationDeg = if ((tok.startMs / 350L) % 2L == 0L) -3.5f else 3.0f
+                        alpha = 1f
+                    }
+
+                    CaptionAnimationStyle.CASUAL_DISPLAY -> {
+                        alpha = if (rowOffset != 0) 0.65f else 1f
+                        if (tok.isActive) {
+                            drawAccentPill = true
+                            val pop = 0.94f + 0.08f * easeOutCubic((p * 3.8f).coerceIn(0f, 1f))
+                            scaleX = pop
+                            scaleY = pop
+                        }
+                    }
+
+                    CaptionAnimationStyle.SCRAWL -> {
+                        if (tok.isActive) {
+                            val ease = easeOutCubic((p * 3.2f).coerceIn(0f, 1f))
+                            translateY = (1f - ease) * baseFontPx * 0.22f
+                            scaleX = 0.90f + 0.14f * ease
+                            scaleY = 0.90f + 0.14f * ease
+                            alpha = (0.25f + 0.75f * ease).coerceIn(0f, 1f)
+                        } else if (tok.isPast) {
+                            alpha = if (rowOffset == 0) 1f else 0.62f
+                        } else if (rowOffset == 0) {
+                            // Progressive reveal: future words stay hidden until spoken
+                            alpha = 0f
+                        }
+                    }
                 }
 
                 if (alpha > 0.01f && drawnText.isNotEmpty()) {
                     val wordCenterX = cursorX + item.textWidth * 0.5f
                     val drawAlpha = (Color.alpha(baseColor) * alpha).toInt().coerceIn(0, 255)
                     val baseStrokeAlpha = Color.alpha(config.strokeColorArgb)
-                    val strokeAlpha = (baseStrokeAlpha * alpha).toInt().coerceIn(0, 255)
+                    val effectiveStrokeAlpha = if (drawAccentPill) {
+                        0
+                    } else if (isSingleWordStyle && config.strokeWidth <= 0.5f) {
+                        (235 * alpha).toInt().coerceIn(0, 255)
+                    } else {
+                        (baseStrokeAlpha * alpha).toInt().coerceIn(0, 255)
+                    }
                     val baseShadowAlpha = Color.alpha(config.shadowColorArgb)
                     val shadowAlpha = (baseShadowAlpha * alpha).toInt().coerceIn(0, 255)
 
                     textPaint.color = Color.argb(drawAlpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
                     textPaint.letterSpacing = letterSpacing
                     strokePaint.color = Color.argb(
-                        strokeAlpha,
+                        effectiveStrokeAlpha,
                         Color.red(config.strokeColorArgb),
                         Color.green(config.strokeColorArgb),
                         Color.blue(config.strokeColorArgb)
@@ -462,12 +552,38 @@ object CaptionCanvasRenderer {
 
                     canvas.save()
                     canvas.translate(wordCenterX, lineCenterY + translateY)
+                    if (rotationDeg != 0f) {
+                        canvas.rotate(rotationDeg)
+                    }
                     canvas.scale(scaleX, scaleY)
+
+                    // 0. Casual Display sliding rounded highlight box behind active word
+                    if (drawAccentPill) {
+                        val accentCol = config.casualDisplayColorArgb
+                        val pillAlpha = (Color.alpha(accentCol) * alpha).toInt().coerceIn(0, 255)
+                        accentBoxPaint.color = Color.argb(
+                            pillAlpha,
+                            Color.red(accentCol),
+                            Color.green(accentCol),
+                            Color.blue(accentCol)
+                        )
+                        val padX = baseFontPx * 0.20f
+                        val padY = baseFontPx * 0.14f
+                        accentBoxRect.set(
+                            -item.textWidth * 0.5f - padX,
+                            -baseFontPx * 0.54f - padY,
+                            item.textWidth * 0.5f + padX,
+                            baseFontPx * 0.54f + padY
+                        )
+                        val cornerR = baseFontPx * 0.20f
+                        canvas.drawRoundRect(accentBoxRect, cornerR, cornerR, accentBoxPaint)
+                    }
+
                     var runX = -item.textWidth * 0.5f
 
                     for (run in runs) {
                         val runTf = if (run.isEmoji && resolvedEmojiTf != null) resolvedEmojiTf else resolvedTextTf
-                        val drawStrokeOnRun = strokePx > 0.5f && strokeAlpha > 0 && !(run.isEmoji && resolvedEmojiTf != null)
+                        val drawStrokeOnRun = strokePx > 0.5f && effectiveStrokeAlpha > 0 && !(run.isEmoji && resolvedEmojiTf != null)
 
                         // 1. Shadow pass behind glyph/stroke
                         if (shadowActive && shadowAlpha > 0) {
@@ -488,7 +604,7 @@ object CaptionCanvasRenderer {
                             canvas.drawText(run.text, runX, baselineOffset, strokePaint)
                         }
 
-                        // 3. Pure white fill pass (or native color emoji font glyphs)
+                        // 3. Fill pass (pure white or Scrawl accent color, or native color emoji glyphs)
                         textPaint.typeface = runTf
                         canvas.drawText(run.text, runX, baselineOffset, textPaint)
 
@@ -503,10 +619,13 @@ object CaptionCanvasRenderer {
 
         // Reset mutable paint state cleanly
         textPaint.letterSpacing = 0f
+        textPaint.textSkewX = 0f
         textPaint.typeface = defaultBoldTypeface
         strokePaint.letterSpacing = 0f
+        strokePaint.textSkewX = 0f
         strokePaint.typeface = defaultBoldTypeface
         shadowPaint.letterSpacing = 0f
+        shadowPaint.textSkewX = 0f
         shadowPaint.typeface = defaultBoldTypeface
         shadowPaint.clearShadowLayer()
     }
@@ -566,7 +685,19 @@ object CaptionCanvasRenderer {
         val baseDim = min(cw, ch).coerceAtLeast(120f)
         val unitFontAtScale1 = (baseDim * (config.fontSizeSp / 340f)).coerceAtLeast(1f)
 
-        val resolvedTextTf = textTypeface ?: defaultBoldTypeface
+        val isSingleWordStyle = config.animationStyle == CaptionAnimationStyle.HEADLINES ||
+            config.animationStyle == CaptionAnimationStyle.SHORT_HAND
+        val styleFontBoost = when (config.animationStyle) {
+            CaptionAnimationStyle.HEADLINES -> 1.18f
+            CaptionAnimationStyle.SHORT_HAND -> 1.12f
+            else -> 1f
+        }
+        val resolvedTextTf = textTypeface ?: when (config.animationStyle) {
+            CaptionAnimationStyle.HEADLINES -> defaultSerifBoldTypeface
+            CaptionAnimationStyle.SHORT_HAND,
+            CaptionAnimationStyle.SCRAWL -> defaultBoldItalicTypeface
+            else -> defaultBoldTypeface
+        }
         val refFontPx = 100f
         val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = resolvedTextTf
@@ -577,7 +708,12 @@ object CaptionCanvasRenderer {
         val fm = measurePaint.fontMetrics
         val glyphHeightRatio = ((fm.descent - fm.ascent) / refFontPx).coerceAtLeast(1.05f)
         val lineHeightRatio = 1.32f
-        val strokeRatio = ((config.strokeWidth.coerceIn(0f, 100f) / 100f) * 0.34f).coerceAtLeast(0.06f)
+        val baseStrokeRatio = ((config.strokeWidth.coerceIn(0f, 100f) / 100f) * 0.34f).coerceAtLeast(0.06f)
+        val strokeRatio = when (config.animationStyle) {
+            CaptionAnimationStyle.SHORT_HAND -> max(baseStrokeRatio, 0.16f)
+            CaptionAnimationStyle.HEADLINES -> max(baseStrokeRatio, 0.09f)
+            else -> baseStrokeRatio
+        }
 
         val maxScaleX: Float
         val maxScaleY: Float
@@ -602,28 +738,53 @@ object CaptionCanvasRenderer {
             CaptionAnimationStyle.WORD_FADE -> {
                 maxScaleX = 1.0f; maxScaleY = 1.0f; extraTopFontRatio = 0.04f; extraBottomFontRatio = 0.04f
             }
+            CaptionAnimationStyle.HEADLINES -> {
+                maxScaleX = 1.0f * styleFontBoost; maxScaleY = 1.0f * styleFontBoost; extraTopFontRatio = 0.10f; extraBottomFontRatio = 0.10f
+            }
+            CaptionAnimationStyle.SHORT_HAND -> {
+                maxScaleX = 1.16f * styleFontBoost; maxScaleY = 1.16f * styleFontBoost; extraTopFontRatio = 0.22f; extraBottomFontRatio = 0.22f
+            }
+            CaptionAnimationStyle.CASUAL_DISPLAY -> {
+                maxScaleX = 1.04f; maxScaleY = 1.04f; extraTopFontRatio = 0.22f; extraBottomFontRatio = 0.22f
+            }
+            CaptionAnimationStyle.SCRAWL -> {
+                maxScaleX = 1.06f; maxScaleY = 1.06f; extraTopFontRatio = 0.12f; extraBottomFontRatio = 0.26f
+            }
         }
 
         var maxRowWidthRatio = 1f
         var maxRowCount = 1
 
         for (page in pages) {
-            if (page.rows.size > maxRowCount) maxRowCount = page.rows.size
+            if (!isSingleWordStyle && page.rows.size > maxRowCount) maxRowCount = page.rows.size
             for (row in page.rows) {
                 if (row.words.isEmpty()) continue
-                var rowWidthRef = 0f
-                var maxWordWidthRef = 0f
-                row.words.forEachIndexed { idx, w ->
-                    val ww = measureMixedTextWidth(w.displayText, measurePaint, resolvedTextTf, emojiTypeface)
-                    rowWidthRef += ww
-                    if (ww > maxWordWidthRef) maxWordWidthRef = ww
-                    if (idx > 0) rowWidthRef += spaceRef
+                if (isSingleWordStyle) {
+                    for (w in row.words) {
+                        val ww = measureMixedTextWidth(w.displayText, measurePaint, resolvedTextTf, emojiTypeface)
+                        val ratio = ((ww * maxScaleX) + refFontPx * strokeRatio * maxScaleX) / refFontPx
+                        if (ratio > maxRowWidthRatio) maxRowWidthRatio = ratio
+                    }
+                } else {
+                    var rowWidthRef = 0f
+                    var maxWordWidthRef = 0f
+                    row.words.forEachIndexed { idx, w ->
+                        val ww = measureMixedTextWidth(w.displayText, measurePaint, resolvedTextTf, emojiTypeface)
+                        rowWidthRef += ww
+                        if (ww > maxWordWidthRef) maxWordWidthRef = ww
+                        if (idx > 0) rowWidthRef += spaceRef
+                    }
+                    val animExtraX = (maxScaleX - 1f).coerceAtLeast(0f) * maxWordWidthRef +
+                        when (config.animationStyle) {
+                            CaptionAnimationStyle.EXPANDING -> refFontPx * 0.18f
+                            CaptionAnimationStyle.CASUAL_DISPLAY -> refFontPx * 0.44f
+                            CaptionAnimationStyle.SCRAWL -> refFontPx * 0.12f
+                            else -> 0f
+                        }
+                    val strokeExtraX = refFontPx * strokeRatio * maxScaleX
+                    val ratio = ((rowWidthRef + animExtraX + strokeExtraX) / refFontPx).coerceAtLeast(0.5f)
+                    if (ratio > maxRowWidthRatio) maxRowWidthRatio = ratio
                 }
-                val animExtraX = (maxScaleX - 1f).coerceAtLeast(0f) * maxWordWidthRef +
-                    if (config.animationStyle == CaptionAnimationStyle.EXPANDING) refFontPx * 0.18f else 0f
-                val strokeExtraX = refFontPx * strokeRatio * maxScaleX
-                val ratio = ((rowWidthRef + animExtraX + strokeExtraX) / refFontPx).coerceAtLeast(0.5f)
-                if (ratio > maxRowWidthRatio) maxRowWidthRatio = ratio
             }
         }
 

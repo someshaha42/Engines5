@@ -84,6 +84,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -93,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -167,6 +170,10 @@ fun CaptionToolScreen(
     var showMediaInfoOverlay by rememberSaveable { mutableStateOf(false) }
     var pendingReplaceModelId by remember { mutableStateOf<String?>(null) }
     var pendingSpeechAfterPermission by remember { mutableStateOf(false) }
+    // Shadow Position pad always starts minimized and auto-collapses when leaving the area or closing the tool
+    var isPositionExpanded by remember { mutableStateOf(false) }
+    var scrollViewportTopPx by remember { mutableStateOf(0f) }
+    var scrollViewportBottomPx by remember { mutableStateOf(Float.MAX_VALUE) }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -284,12 +291,14 @@ fun CaptionToolScreen(
             activeFloatingSlider = ActiveFloatingCaptionSlider.NONE
             showMediaInfoOverlay = false
             isLiveExportPreviewOpen = false
+            isPositionExpanded = false
             viewModel.refreshRecentProjects()
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            isPositionExpanded = false
             viewModel.saveProjectOnExit()
             captionViewModel.commitParagraphEdit()
             captionViewModel.saveProjectOnExit()
@@ -319,6 +328,18 @@ fun CaptionToolScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                isPositionExpanded = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            isPositionExpanded = false
+        }
+    }
     LaunchedEffect(state.shareExportReady, lifecycleOwner) {
         if (state.shareExportReady == null) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -554,6 +575,11 @@ fun CaptionToolScreen(
                         .fillMaxSize()
                         .padding(innerPadding)
                         .navigationBarsPadding()
+                        .onGloballyPositioned { coords ->
+                            val r = coords.boundsInRoot()
+                            scrollViewportTopPx = r.top
+                            scrollViewportBottomPx = r.bottom
+                        }
                 ) {
                     val maxWorkspaceHeightDp = (maxHeight * 0.46f).coerceIn(220.dp, 460.dp)
                     val maxWorkspaceWidthDp = maxWidth
@@ -1092,21 +1118,32 @@ fun CaptionToolScreen(
                                     snapshot = captionState.modelSnapshot,
                                     isImporting = captionState.isImportingModel,
                                     onImportModel = {
+                                        isPositionExpanded = false
                                         pendingReplaceModelId = null
                                         modelMultiImportLauncher.launch(arrayOf("*/*"))
                                     },
                                     onReplaceModel = { id ->
+                                        isPositionExpanded = false
                                         pendingReplaceModelId = id
                                         modelReplaceLauncher.launch(arrayOf("*/*"))
                                     },
-                                    onSelectModel = captionViewModel::selectModel,
-                                    onRemoveModel = captionViewModel::removeModel
+                                    onSelectModel = { id ->
+                                        isPositionExpanded = false
+                                        captionViewModel.selectModel(id)
+                                    },
+                                    onRemoveModel = { id ->
+                                        isPositionExpanded = false
+                                        captionViewModel.removeModel(id)
+                                    }
                                 )
 
                                 // 3. Choose Mode — directly ABOVE Generate Speech
                                 CaptionChooseModeCard(
                                     selectedMode = captionState.config.generationMode,
-                                    onSelectMode = captionViewModel::selectGenerationMode
+                                    onSelectMode = { mode ->
+                                        isPositionExpanded = false
+                                        captionViewModel.selectGenerationMode(mode)
+                                    }
                                 )
 
                                 // 4. Generate Speech & Export Green Screen MP4
@@ -1118,36 +1155,65 @@ fun CaptionToolScreen(
                                     outputWidth = captionState.outputWidth,
                                     outputHeight = captionState.outputHeight,
                                     exportJobs = captionState.exportJobs,
-                                    onStartSpeech = ::triggerSpeechWithPermission,
+                                    onStartSpeech = {
+                                        isPositionExpanded = false
+                                        triggerSpeechWithPermission()
+                                    },
                                     onCancelSpeech = captionViewModel::cancelSpeechRecognition,
-                                    onExportGreenScreen = captionViewModel::startGreenScreenExport,
+                                    onExportGreenScreen = {
+                                        isPositionExpanded = false
+                                        captionViewModel.startGreenScreenExport()
+                                    },
                                     onCancelExport = captionViewModel::cancelExportJob,
                                     onDismissExport = captionViewModel::dismissExportJob,
-                                    onOpenExportedVideo = onPlayVideo
+                                    onOpenExportedVideo = { path ->
+                                        isPositionExpanded = false
+                                        onPlayVideo(path)
+                                    }
                                 )
 
                                 // 5. Word Style (Aa aa, Aa Aa, aa aa, AA AA)
                                 CaptionWordStyleCard(
                                     selectedStyle = captionState.config.wordStyle,
-                                    onSelectStyle = captionViewModel::selectWordStyle
+                                    onSelectStyle = { style ->
+                                        isPositionExpanded = false
+                                        captionViewModel.selectWordStyle(style)
+                                    }
                                 )
 
-                                // 6. Animation Style (6 Modes)
+                                // 6. Animation Style (10 Modes) with conditional color swatch
                                 AnimationStyleCard(
                                     selected = captionState.config.animationStyle,
-                                    onSelect = captionViewModel::selectAnimationStyle
+                                    accentColorArgb = captionState.config.activeAnimationAccentColorArgb(),
+                                    onSelect = { style ->
+                                        isPositionExpanded = false
+                                        captionViewModel.selectAnimationStyle(style)
+                                    },
+                                    onAccentColorChange = captionViewModel::updateAnimationAccentColor,
+                                    onOpenColorPicker = { isPositionExpanded = false }
                                 )
 
-                                // Stroke, Shadow & Shadow Position (with custom HSV Color Picker)
+                                // Stroke, Shadow & collapsible Shadow Position (with custom HSV Color Picker)
                                 StrokeShadowPositionCard(
                                     config = captionState.config,
+                                    isPositionExpanded = isPositionExpanded,
+                                    onPositionExpandedChange = { expanded -> isPositionExpanded = expanded },
                                     onStrokeWidthChange = captionViewModel::updateStrokeWidthLive,
                                     onStrokeColorChange = captionViewModel::updateStrokeColor,
                                     onShadowStrengthChange = captionViewModel::updateShadowStrengthLive,
                                     onShadowColorChange = captionViewModel::updateShadowColor,
                                     onShadowOffsetChange = captionViewModel::updateShadowOffsetLive,
                                     onResetShadowOffset = captionViewModel::resetShadowOffset,
-                                    onCommitStyleEdit = captionViewModel::commitStyleGesture
+                                    onCommitStyleEdit = captionViewModel::commitStyleGesture,
+                                    positionModifier = Modifier.onGloballyPositioned { coords ->
+                                        if (isPositionExpanded) {
+                                            val r = coords.boundsInRoot()
+                                            val scrolledOut = r.bottom < scrollViewportTopPx || r.top > scrollViewportBottomPx
+                                            if (scrolledOut) {
+                                                isPositionExpanded = false
+                                            }
+                                        }
+                                    }
                                 )
 
                                 // Word View (1..5), Visible Rows (1..5) & Bounded Caption Zoom Limit
@@ -1157,27 +1223,55 @@ fun CaptionToolScreen(
                                     currentScale = captionState.config.transform.scale,
                                     maxScale = captionState.maxCaptionScale,
                                     hasCaptions = captionState.segments.isNotEmpty(),
-                                    onSelectWordView = captionViewModel::selectWordView,
-                                    onSelectVisibleRows = captionViewModel::selectVisibleRows,
-                                    onScaleChanged = captionViewModel::updateCaptionScaleLive,
+                                    onSelectWordView = { wv ->
+                                        isPositionExpanded = false
+                                        captionViewModel.selectWordView(wv)
+                                    },
+                                    onSelectVisibleRows = { vr ->
+                                        isPositionExpanded = false
+                                        captionViewModel.selectVisibleRows(vr)
+                                    },
+                                    onScaleChanged = { s ->
+                                        isPositionExpanded = false
+                                        captionViewModel.updateCaptionScaleLive(s)
+                                    },
                                     onScaleChangeFinished = captionViewModel::commitTransformGesture
                                 )
 
                                 // Side-by-side Choose Font & Choose Emoji (no headline)
                                 CaptionFontEmojiCard(
                                     snapshot = captionState.fontSnapshot,
-                                    onPickNewFont = { fontImportLauncher.launch(arrayOf("*/*")) },
-                                    onSelectFont = { id -> captionViewModel.selectFont(id, isEmoji = false) },
-                                    onRemoveFont = { id -> captionViewModel.removeFont(id, isEmoji = false) },
-                                    onPickNewEmoji = { emojiImportLauncher.launch(arrayOf("*/*")) },
-                                    onSelectEmoji = { id -> captionViewModel.selectFont(id, isEmoji = true) },
-                                    onRemoveEmoji = { id -> captionViewModel.removeFont(id, isEmoji = true) }
+                                    onPickNewFont = {
+                                        isPositionExpanded = false
+                                        fontImportLauncher.launch(arrayOf("*/*"))
+                                    },
+                                    onSelectFont = { id ->
+                                        isPositionExpanded = false
+                                        captionViewModel.selectFont(id, isEmoji = false)
+                                    },
+                                    onRemoveFont = { id ->
+                                        isPositionExpanded = false
+                                        captionViewModel.removeFont(id, isEmoji = false)
+                                    },
+                                    onPickNewEmoji = {
+                                        isPositionExpanded = false
+                                        emojiImportLauncher.launch(arrayOf("*/*"))
+                                    },
+                                    onSelectEmoji = { id ->
+                                        isPositionExpanded = false
+                                        captionViewModel.selectFont(id, isEmoji = true)
+                                    },
+                                    onRemoveEmoji = { id ->
+                                        isPositionExpanded = false
+                                        captionViewModel.removeFont(id, isEmoji = true)
+                                    }
                                 )
 
                                 // 8. SRT Import & Download
                                 SrtOptionsCard(
                                     segmentCount = captionState.segments.size,
                                     onImportSrt = {
+                                        isPositionExpanded = false
                                         srtImportLauncher.launch(
                                             arrayOf(
                                                 "application/x-subrip",
@@ -1188,10 +1282,12 @@ fun CaptionToolScreen(
                                         )
                                     },
                                     onDownloadSrt = {
+                                        isPositionExpanded = false
                                         val base = (state.currentProjectTitle ?: "captions").substringBeforeLast('.')
                                         srtExportLauncher.launch("${base}.srt")
                                     },
                                     onShareSrt = {
+                                        isPositionExpanded = false
                                         val srt = captionViewModel.buildSrtContent()
                                         if (srt.isNotBlank()) {
                                             val share = Intent(Intent.ACTION_SEND).apply {
@@ -1207,7 +1303,10 @@ fun CaptionToolScreen(
                                 CaptionSegmentsEditorCard(
                                     segments = captionState.segments,
                                     config = captionState.config,
-                                    onBeginParagraphEdit = captionViewModel::beginParagraphEdit,
+                                    onBeginParagraphEdit = {
+                                        isPositionExpanded = false
+                                        captionViewModel.beginParagraphEdit()
+                                    },
                                     onUpdateParagraphLive = captionViewModel::updateParagraphTextLive,
                                     onCommitParagraphEdit = captionViewModel::commitParagraphEdit
                                 )

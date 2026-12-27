@@ -1,5 +1,11 @@
 package com.example.framescope.ui.crop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -29,6 +35,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -74,15 +82,22 @@ private enum class ColorPickerTarget { NONE, STROKE, SHADOW }
 @Composable
 internal fun StrokeShadowPositionCard(
     config: CaptionConfig,
+    isPositionExpanded: Boolean,
+    onPositionExpandedChange: (Boolean) -> Unit,
     onStrokeWidthChange: (Float) -> Unit,
     onStrokeColorChange: (Int) -> Unit,
     onShadowStrengthChange: (Float) -> Unit,
     onShadowColorChange: (Int) -> Unit,
     onShadowOffsetChange: (Float, Float) -> Unit,
     onResetShadowOffset: () -> Unit,
-    onCommitStyleEdit: () -> Unit
+    onCommitStyleEdit: () -> Unit,
+    positionModifier: Modifier = Modifier
 ) {
     var pickerTarget by remember { mutableStateOf(ColorPickerTarget.NONE) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isPositionExpanded) 180f else 0f,
+        label = "position_chevron_rotation"
+    )
 
     when (pickerTarget) {
         ColorPickerTarget.STROKE -> {
@@ -148,7 +163,10 @@ internal fun StrokeShadowPositionCard(
             ) {
                 Slider(
                     value = config.strokeWidth.coerceIn(0f, 100f),
-                    onValueChange = onStrokeWidthChange,
+                    onValueChange = {
+                        if (isPositionExpanded) onPositionExpandedChange(false)
+                        onStrokeWidthChange(it)
+                    },
                     onValueChangeFinished = onCommitStyleEdit,
                     valueRange = 0f..100f,
                     colors = SliderDefaults.colors(
@@ -164,7 +182,10 @@ internal fun StrokeShadowPositionCard(
                     colorArgb = config.strokeColorArgb,
                     contentDescription = "Stroke color",
                     testTag = "caption_stroke_color_box",
-                    onClick = { pickerTarget = ColorPickerTarget.STROKE }
+                    onClick = {
+                        if (isPositionExpanded) onPositionExpandedChange(false)
+                        pickerTarget = ColorPickerTarget.STROKE
+                    }
                 )
             }
 
@@ -197,7 +218,10 @@ internal fun StrokeShadowPositionCard(
             ) {
                 Slider(
                     value = config.shadowStrength.coerceIn(0f, 100f),
-                    onValueChange = onShadowStrengthChange,
+                    onValueChange = {
+                        if (isPositionExpanded) onPositionExpandedChange(false)
+                        onShadowStrengthChange(it)
+                    },
                     onValueChangeFinished = onCommitStyleEdit,
                     valueRange = 0f..100f,
                     colors = SliderDefaults.colors(
@@ -213,58 +237,97 @@ internal fun StrokeShadowPositionCard(
                     colorArgb = config.shadowColorArgb,
                     contentDescription = "Shadow color",
                     testTag = "caption_shadow_color_box",
-                    onClick = { pickerTarget = ColorPickerTarget.SHADOW }
+                    onClick = {
+                        if (isPositionExpanded) onPositionExpandedChange(false)
+                        pickerTarget = ColorPickerTarget.SHADOW
+                    }
                 )
             }
 
             HorizontalDivider(color = FrameScopeColors.BorderSubtle.copy(alpha = 0.6f))
 
-            // 3. Shadow Position 2D Pad (default exact center 0, 0)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Position",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = FrameScopeColors.TextPrimary
-                )
-                if (config.shadowOffsetX != 0f || config.shadowOffsetY != 0f) {
-                    IconButton(
-                        onClick = {
-                            onResetShadowOffset()
-                            onCommitStyleEdit()
-                        },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("caption_shadow_position_reset")
+            // 3. Collapsible Shadow Position 2D Pad (always starts minimized to prevent accidental touch)
+            Column(modifier = positionModifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onPositionExpandedChange(!isPositionExpanded) }
+                        .padding(vertical = 2.dp)
+                        .testTag("caption_shadow_position_toggle"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Position",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = FrameScopeColors.TextPrimary
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.RestartAlt,
-                            contentDescription = "Reset shadow position",
-                            tint = FrameScopeColors.SelectionBlue,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        if (isPositionExpanded && (config.shadowOffsetX != 0f || config.shadowOffsetY != 0f)) {
+                            IconButton(
+                                onClick = {
+                                    onResetShadowOffset()
+                                    onCommitStyleEdit()
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("caption_shadow_position_reset")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.RestartAlt,
+                                    contentDescription = "Reset shadow position",
+                                    tint = FrameScopeColors.SelectionBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .testTag("caption_shadow_position_arrow"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isPositionExpanded) "Collapse position controls" else "Expand position controls",
+                                tint = if (isPositionExpanded) FrameScopeColors.SelectionBlue else FrameScopeColors.TextSecondary,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .rotate(chevronRotation)
+                            )
+                        }
                     }
                 }
+                AnimatedVisibility(
+                    visible = isPositionExpanded,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    ShadowPositionPad(
+                        offsetX = config.shadowOffsetX,
+                        offsetY = config.shadowOffsetY,
+                        onChange = onShadowOffsetChange,
+                        onFinished = onCommitStyleEdit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .height(104.dp)
+                            .testTag("caption_shadow_position_pad")
+                    )
+                }
             }
-            ShadowPositionPad(
-                offsetX = config.shadowOffsetX,
-                offsetY = config.shadowOffsetY,
-                onChange = onShadowOffsetChange,
-                onFinished = onCommitStyleEdit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .testTag("caption_shadow_position_pad")
-            )
         }
     }
 }
 
 @Composable
-private fun ColorSwatchButton(
+internal fun ColorSwatchButton(
     colorArgb: Int,
     contentDescription: String,
     testTag: String,

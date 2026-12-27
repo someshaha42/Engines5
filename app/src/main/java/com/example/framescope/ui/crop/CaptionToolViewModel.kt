@@ -883,6 +883,10 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
         }
     }
 
+    fun updateAnimationAccentColor(colorArgb: Int) {
+        updateConfig { it.withAnimationAccentColor(colorArgb) }
+    }
+
     fun selectWordView(wordView: CaptionWordView) {
         updateStyleAndRefit(snapToMaxZoom = true, emitAutoCrop = true) {
             it.copy(wordView = wordView)

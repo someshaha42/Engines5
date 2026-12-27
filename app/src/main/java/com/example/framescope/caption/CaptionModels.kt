@@ -3,13 +3,32 @@ package com.example.framescope.caption
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
-enum class CaptionAnimationStyle(val label: String, val description: String) {
+enum class CaptionAnimationStyle(
+    val label: String,
+    val description: String,
+    val usesAccentColor: Boolean = false,
+    val defaultAccentColorArgb: Int = 0xFFFFFFFF.toInt()
+) {
     NORMAL("Normal", "Crisp instant display synced to timestamps"),
     POP("Pop", "Elastic scale pop on every word"),
     STACKED("Stacked", "Words rise and lock cleanly into place"),
     LETTER_BY_LETTER("Letter By Letter", "Progressive character reveal per word"),
     EXPANDING("Expanding", "Tracking and scale expand on onset"),
-    WORD_FADE("Word Fade", "Smooth opacity fade synced per word")
+    WORD_FADE("Word Fade", "Smooth opacity fade synced per word"),
+    HEADLINES("Headlines", "Bold editorial serif word swap with crisp outline"),
+    SHORT_HAND("Short Hand", "Playful tilted bold word pop with thick outline"),
+    CASUAL_DISPLAY(
+        "Casual Display",
+        "Sliding highlight box jumps to the active word",
+        usesAccentColor = true,
+        defaultAccentColorArgb = 0xFFC81E61.toInt()
+    ),
+    SCRAWL(
+        "Scrawl",
+        "Italic progressive reveal highlighting the active word",
+        usesAccentColor = true,
+        defaultAccentColorArgb = 0xFFFFD400.toInt()
+    )
 }
 
 enum class CaptionWordView(val label: String, val maxWordsPerWindow: Int) {
@@ -131,8 +150,22 @@ data class CaptionConfig(
     val shadowOffsetX: Float = 0f,
     val shadowOffsetY: Float = 0f,
     val selectedFontId: String? = null,
-    val selectedEmojiFontId: String? = null
-)
+    val selectedEmojiFontId: String? = null,
+    val casualDisplayColorArgb: Int = 0xFFC81E61.toInt(),
+    val scrawlColorArgb: Int = 0xFFFFD400.toInt()
+) {
+    fun activeAnimationAccentColorArgb(): Int = when (animationStyle) {
+        CaptionAnimationStyle.CASUAL_DISPLAY -> casualDisplayColorArgb
+        CaptionAnimationStyle.SCRAWL -> scrawlColorArgb
+        else -> animationStyle.defaultAccentColorArgb
+    }
+
+    fun withAnimationAccentColor(colorArgb: Int): CaptionConfig = when (animationStyle) {
+        CaptionAnimationStyle.CASUAL_DISPLAY -> copy(casualDisplayColorArgb = colorArgb)
+        CaptionAnimationStyle.SCRAWL -> copy(scrawlColorArgb = colorArgb)
+        else -> this
+    }
+}
 
 @Serializable
 data class WhisperModelInfo(
