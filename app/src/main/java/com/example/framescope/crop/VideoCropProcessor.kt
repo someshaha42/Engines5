@@ -80,8 +80,9 @@ object VideoCropProcessor {
         val frameRate: Int,
         val bitrateBps: Int,
         val bitrateMode: Int?,
-        val fastestComplexity: Int?,
-        val preferredOperatingRate: Int?
+        val preferredComplexity: Int?,
+        val preferredOperatingRate: Int?,
+        val highQualityMode: Boolean = false
     )
 
     private data class DecodedFrameSlot(
@@ -112,6 +113,7 @@ object VideoCropProcessor {
         pipOverlays: List<PipExportSpec> = emptyList(),
         greenScreenConfig: GreenScreenConfig? = null,
         destinationFile: File? = null,
+        highQualityMode: Boolean = false,
         onProgress: (Float, String) -> Unit
     ): CropExportState = withContext(Dispatchers.IO) {
         var outFile: File? = null
@@ -240,7 +242,7 @@ object VideoCropProcessor {
 
             val initialStartUs = segRangesUs.first().first
             val durationUs = accOutUs.coerceAtLeast(1L)
-            val keyFrameIntervalSec = UNIFORM_KEY_FRAME_INTERVAL_SEC
+            val keyFrameIntervalSec = if (highQualityMode) 1 else UNIFORM_KEY_FRAME_INTERVAL_SEC
 
             val expectedCropW = ((cropRect.widthFraction * media.displayWidth).roundToInt())
                 .coerceIn(1, media.displayWidth)
@@ -258,7 +260,8 @@ object VideoCropProcessor {
                 maxSourceWidth = media.displayWidth,
                 maxSourceHeight = media.displayHeight,
                 frameRate = sourceFps,
-                requestedBitrateBps = targetBitrateBps.coerceAtLeast(MIN_SAFE_ENCODER_BITRATE_BPS)
+                requestedBitrateBps = targetBitrateBps.coerceAtLeast(MIN_SAFE_ENCODER_BITRATE_BPS),
+                highQualityMode = highQualityMode
             )
             if (encoderCandidates.isEmpty()) {
                 return@withContext CropExportState.Error(
@@ -534,7 +537,7 @@ object VideoCropProcessor {
                 rotationDegrees = media.rotationDegrees,
                 outputWidth = activeEncoderSpec.width,
                 outputHeight = activeEncoderSpec.height,
-                useNearestFiltering = greenScreenConfig == null && isExactUnscaledCrop && pipOverlays.isEmpty(),
+                useNearestFiltering = !highQualityMode && greenScreenConfig == null && isExactUnscaledCrop && pipOverlays.isEmpty(),
                 pipOverlays = pipOverlays,
                 greenScreenConfig = resolvedGreenScreenConfig
             )
@@ -1212,7 +1215,8 @@ object VideoCropProcessor {
         maxSourceWidth: Int,
         maxSourceHeight: Int,
         frameRate: Int,
-        requestedBitrateBps: Int
+        requestedBitrateBps: Int,
+        highQualityMode: Boolean = false
     ): List<Pair<VideoContainerFormat, SelectedVideoEncoder>> {
         val containerOrder = buildList {
             add(requestedContainer)
@@ -1282,7 +1286,13 @@ object VideoCropProcessor {
                         else -> null
                     }
 
-                    val fastestComplexity = runCatching { encoderCaps?.complexityRange?.lower }.getOrNull()
+                    val preferredComplexity = runCatching {
+                        if (highQualityMode) {
+                            encoderCaps?.complexityRange?.upper
+                        } else {
+                            encoderCaps?.complexityRange?.lower
+                        }
+                    }.getOrNull()
                     val calibratedOpRate = runCatching {
                         videoCaps.getSupportedFrameRatesFor(outW, outH).upper.toInt().coerceIn(frameRate.coerceAtLeast(30), 480)
                     }.getOrElse { (frameRate * 8).coerceIn(120, 480) }
@@ -1297,8 +1307,9 @@ object VideoCropProcessor {
                         frameRate = frameRate,
                         bitrateBps = safeBitrate,
                         bitrateMode = bitrateMode,
-                        fastestComplexity = fastestComplexity,
-                        preferredOperatingRate = calibratedOpRate
+                        preferredComplexity = preferredComplexity,
+                        preferredOperatingRate = calibratedOpRate,
+                        highQualityMode = highQualityMode
                     )
                     if (info.isHardwareAccelerated && !info.isSoftwareOnly) {
                         hwCandidates += entry
@@ -1324,8 +1335,9 @@ object VideoCropProcessor {
                         frameRate = frameRate,
                         bitrateBps = requestedBitrateBps,
                         bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
-                        fastestComplexity = null,
-                        preferredOperatingRate = (frameRate * 4).coerceIn(120, 240)
+                        preferredComplexity = null,
+                        preferredOperatingRate = (frameRate * 4).coerceIn(120, 240),
+                        highQualityMode = highQualityMode
                     )
                 }
             }
@@ -1355,25 +1367,27 @@ object VideoCropProcessor {
         )
 
         val hasColorMetadata = colorStandard != null || colorRange != null || colorTransfer != null
-        val hasComplexity = spec.fastestComplexity != null
+        val hasComplexity = spec.preferredComplexity != null
         val calibratedRate = spec.preferredOperatingRate
         val attempts = buildList {
             if (hasColorMetadata) {
                 if (calibratedRate != null) {
                     add(Attempt(spec.bitrateMode, true, calibratedRate, 1, hasComplexity))
                 }
+                add(Attempt(spec.bitrateMode, true, null, null, hasComplexity))
                 add(Attempt(spec.bitrateMode, true, null, null, false))
             }
             if (calibratedRate != null) {
                 add(Attempt(spec.bitrateMode, false, calibratedRate, 1, hasComplexity))
             }
+            add(Attempt(spec.bitrateMode, false, null, null, hasComplexity))
             add(Attempt(spec.bitrateMode, false, null, null, false))
             if (spec.bitrateMode != null) {
                 add(Attempt(null, false, null, null, false))
             }
-        }
+        }.distinct()
 
-        val cacheKey = spec.codecName?.let { "$it|${spec.mimeType}|color=$hasColorMetadata" }
+        val cacheKey = spec.codecName?.let { "$it|${spec.mimeType}|color=$hasColorMetadata|hq=${spec.highQualityMode}" }
         val cachedIdx = cacheKey?.let { verifiedEncoderAttemptCache[it] }
         val orderedIndices = if (cachedIdx != null && cachedIdx in attempts.indices) {
             listOf(cachedIdx) + attempts.indices.filter { it != cachedIdx }
@@ -1398,8 +1412,8 @@ object VideoCropProcessor {
                 if (attempt.priority != null) {
                     setInteger(MediaFormat.KEY_PRIORITY, attempt.priority)
                 }
-                if (attempt.includeComplexity && spec.fastestComplexity != null) {
-                    setInteger(MediaFormat.KEY_COMPLEXITY, spec.fastestComplexity)
+                if (attempt.includeComplexity && spec.preferredComplexity != null) {
+                    setInteger(MediaFormat.KEY_COMPLEXITY, spec.preferredComplexity)
                 }
                 if (attempt.includeColorMetadata) {
                     colorStandard?.let { setInteger(MediaFormat.KEY_COLOR_STANDARD, it) }

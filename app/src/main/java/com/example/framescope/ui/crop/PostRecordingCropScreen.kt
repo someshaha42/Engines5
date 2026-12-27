@@ -104,10 +104,26 @@ fun PostRecordingCropScreen(
                     if (uiState.outputWidth > 0 && uiState.outputHeight > 0) {
                         val widthPct = (uiState.cropRect.widthFraction * 100f).roundToInt().coerceIn(1, 100)
                         val heightPct = (uiState.cropRect.heightFraction * 100f).roundToInt().coerceIn(1, 100)
+                        val isLowRes = uiState.outputWidth < 360 || uiState.outputHeight < 360
+                        val badgeContainer = if (isLowRes) {
+                            FrameScopeColors.SpecRedContainer
+                        } else {
+                            FrameScopeColors.SelectionBlueTint
+                        }
+                        val badgeBorder = if (isLowRes) {
+                            FrameScopeColors.SpecRedBorder
+                        } else {
+                            FrameScopeColors.SelectionBlue.copy(alpha = 0.4f)
+                        }
+                        val badgeText = if (isLowRes) {
+                            FrameScopeColors.SpecRedText
+                        } else {
+                            FrameScopeColors.SelectionBlue
+                        }
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = FrameScopeColors.SelectionBlueTint,
-                            border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.4f)),
+                            color = badgeContainer,
+                            border = BorderStroke(1.dp, badgeBorder),
                             modifier = Modifier.testTag("post_recording_crop_dimensions")
                         ) {
                             Text(
@@ -117,7 +133,7 @@ fun PostRecordingCropScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 11.5.sp
                                 ),
-                                color = FrameScopeColors.SelectionBlue,
+                                color = badgeText,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
                             )
                         }

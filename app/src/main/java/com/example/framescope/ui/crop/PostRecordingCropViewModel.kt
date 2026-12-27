@@ -165,7 +165,7 @@ class PostRecordingCropViewModel(
                 val originalFile = File(originalFilePath)
                 destinationFile = createDistinctDestinationFile(originalFile)
 
-                val targetBitrateBps = resolvePreservedBitrateBps(media)
+                val targetBitrateBps = resolvePreservedBitrateBps(media, current.outputWidth, current.outputHeight)
                 val formatOption = media.videoExportOptions.firstOrNull() ?: VideoExportFormatOption(
                     label = "MP4",
                     container = VideoContainerFormat.MP4,
@@ -182,6 +182,7 @@ class PostRecordingCropViewModel(
                     trimEndMs = media.durationMs,
                     allowLosslessPassthrough = true,
                     destinationFile = destinationFile,
+                    highQualityMode = true,
                     onProgress = { progress, statusText ->
                         _uiState.update { state ->
                             if (state.saveState is PostRecordingSaveState.Saving) {
@@ -265,18 +266,24 @@ class PostRecordingCropViewModel(
         return candidate
     }
 
-    private fun resolvePreservedBitrateBps(media: ImportedMediaInfo): Int {
-        val original = media.originalBitrateBps
-        if (original != null && original > 0L) {
-            return original.coerceIn(250_000L, 100_000_000L).toInt()
-        }
-        val recommendedMbps = CropMediaInspector.calculateRecommendedBitrateMbps(
-            outputWidth = media.displayWidth,
-            outputHeight = media.displayHeight,
-            fps = media.fps,
-            sourceVideoMime = media.sourceVideoMime
-        )
-        return (recommendedMbps * 1_000_000f).roundToInt().coerceAtLeast(1_000_000)
+    private fun resolvePreservedBitrateBps(
+        media: ImportedMediaInfo,
+        outWidth: Int,
+        outHeight: Int
+    ): Int {
+        val original = media.originalBitrateBps?.takeIf { it > 0L } ?: 0L
+        val safeW = outWidth.coerceAtLeast(16).toLong()
+        val safeH = outHeight.coerceAtLeast(16).toLong()
+        val safeFps = media.fps.coerceAtLeast(1).toDouble()
+        val isHighEfficiency = media.sourceVideoMime?.contains("hevc", ignoreCase = true) == true ||
+            media.sourceVideoMime?.contains("av01", ignoreCase = true) == true ||
+            media.sourceVideoMime?.contains("vp9", ignoreCase = true) == true
+        // Allocate higher bits-per-pixel for crisp screen-recorded text and thin UI lines after cropping
+        val bpp = if (isHighEfficiency) 0.28 else 0.38
+        val fpsScale = Math.pow(safeFps / 30.0, 0.75) * 30.0
+        val qualityFloorBps = (safeW.toDouble() * safeH.toDouble() * fpsScale * bpp).toLong()
+        val desiredBps = maxOf(original, qualityFloorBps)
+        return desiredBps.coerceIn(500_000L, 100_000_000L).toInt()
     }
 
     private fun computeEvenOutputDimensions(
