@@ -264,12 +264,6 @@ fun RecordedVideosScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(64.dp)
-                                        .neumorphicShadow(
-                                            cornerRadius = 20.dp,
-                                            elevation = 4.dp,
-                                            lightColor = FrameScopeColors.NeuShadowLight,
-                                            darkColor = FrameScopeColors.NeuShadowDark
-                                        )
                                         .clip(RoundedCornerShape(20.dp))
                                         .background(FrameScopeColors.InnerSurface)
                                         .border(1.dp, FrameScopeColors.GlassRimTop, RoundedCornerShape(20.dp)),

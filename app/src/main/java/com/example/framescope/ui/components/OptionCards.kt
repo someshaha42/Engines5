@@ -284,12 +284,6 @@ fun SelectableOptionCard(
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .neumorphicShadow(
-                cornerRadius = 18.dp,
-                elevation = if (selected) 5.dp else 4.dp,
-                lightColor = lightShadow,
-                darkColor = darkShadow
-            )
             .clip(shape)
             .background(
                 brush = Brush.linearGradient(colors = listOf(containerTop, containerBottom))
@@ -437,34 +431,23 @@ fun FloatingPassThroughInfoContainer(
 ) {
     val latestOnDismiss by rememberUpdatedState(onDismiss)
 
-    val bgBlurRadius by animateDpAsState(
-        targetValue = if (visible) 22.dp else 0.dp,
-        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-        label = "info_bg_blur"
-    )
-
     Box(
         modifier = modifier.fillMaxSize()
     ) {
-        // Screen Content with Gaussian Blur when Info overlay is open
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (bgBlurRadius > 0.dp) Modifier.blur(bgBlurRadius) else Modifier)
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
             screenContent()
         }
 
-        // Fullscreen dark translucent scrim that covers blurred background and dismisses when tapped outside
+        // Lightweight dark translucent scrim that dismisses when tapped outside
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(240)),
-            exit = fadeOut(tween(200))
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150))
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.58f))
+                    .background(Color.Black.copy(alpha = 0.52f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -473,20 +456,20 @@ fun FloatingPassThroughInfoContainer(
             )
         }
 
-        // Frosted Info Overlay Card
+        // Lightweight Info Overlay Card (no blur/shadow)
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(240)) + scaleIn(initialScale = 0.95f, animationSpec = tween(240)),
-            exit = fadeOut(tween(200)) + scaleOut(targetScale = 0.95f, animationSpec = tween(200)),
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180)),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.96f, animationSpec = tween(150)),
             modifier = Modifier
                 .align(overlayAlignment)
                 .padding(overlayPadding)
         ) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = FrameScopeColors.CardSurface.copy(alpha = 0.92f),
-                border = BorderStroke(1.2.dp, FrameScopeColors.BorderSubtle),
-                shadowElevation = 12.dp,
+                color = FrameScopeColors.ElevatedSurface,
+                border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(overlayTestTag)

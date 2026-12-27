@@ -269,12 +269,6 @@ fun PostRecordingCropScreen(
                                 .fillMaxWidth()
                                 .widthIn(max = 680.dp)
                                 .minimumInteractiveComponentSize()
-                                .shadow(
-                                    elevation = if (uiState.canSave) 10.dp else 0.dp,
-                                    shape = buttonShape,
-                                    ambientColor = FrameScopeColors.SelectionBlue.copy(alpha = 0.35f),
-                                    spotColor = FrameScopeColors.SelectionBlue.copy(alpha = 0.5f)
-                                )
                                 .testTag("post_recording_crop_save_button")
                         ) {
                             if (isSaving) {

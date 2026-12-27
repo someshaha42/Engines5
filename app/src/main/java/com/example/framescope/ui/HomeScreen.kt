@@ -467,12 +467,6 @@ private fun VideoEncoderOptionCard(
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .neumorphicShadow(
-                cornerRadius = 16.dp,
-                elevation = if (selected) 5.dp else 4.dp,
-                lightColor = FrameScopeColors.NeuShadowLight,
-                darkColor = FrameScopeColors.NeuShadowDark
-            )
             .clip(shape)
             .background(Brush.linearGradient(listOf(fillTop, fillBottom)))
             .border(
@@ -603,12 +597,6 @@ private fun HomeTopBar(
         Box(
             modifier = Modifier
                 .size(36.dp)
-                .neumorphicShadow(
-                    cornerRadius = 11.dp,
-                    elevation = 4.dp,
-                    lightColor = FrameScopeColors.NeuShadowLight,
-                    darkColor = FrameScopeColors.NeuShadowDark
-                )
                 .clip(RoundedCornerShape(11.dp))
                 .background(
                     brush = Brush.linearGradient(
@@ -762,12 +750,6 @@ private fun HeroRecordingCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = buttonShape,
-                        ambientColor = buttonColor.copy(alpha = 0.4f),
-                        spotColor = buttonColor.copy(alpha = 0.55f)
-                    )
                     .testTag("record_action_button")
             ) {
                 if (isRecording) {

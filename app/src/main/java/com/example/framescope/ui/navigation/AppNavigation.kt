@@ -17,7 +17,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.framescope.FrameScopeApplication
 import com.example.framescope.encoding.RecordingSessionManager
-import com.example.framescope.encoding.RecordingSessionState
 import com.example.framescope.ui.EncodingSettingsScreen
 import com.example.framescope.ui.HomeScreen
 import com.example.framescope.ui.HomeViewModel
@@ -26,11 +25,7 @@ import com.example.framescope.ui.VideoPlayerScreen
 import com.example.framescope.ui.components.AeroGlassBackground
 import com.example.framescope.ui.crop.PostRecordingCropScreen
 import com.example.framescope.ui.crop.PostRecordingCropViewModel
-import com.example.framescope.ui.welcome.WelcomeScreen
 import kotlinx.serialization.Serializable
-
-@Serializable
-data object WelcomeRoute
 
 @Serializable
 data object HomeRoute
@@ -67,18 +62,14 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
 
     val startRoute: Any = remember {
         val initialCrop = RecordingSessionManager.pendingCropRequest.value
-        val isRecordingActive = RecordingSessionManager.state.value !is RecordingSessionState.Idle
-        when {
-            initialCrop != null -> {
-                application.hasCompletedWelcomeInProcess = true
-                PostRecordingCropRoute(
-                    sessionId = initialCrop.sessionId,
-                    recordingUri = initialCrop.recordingUri,
-                    filePath = initialCrop.filePath
-                )
-            }
-            application.hasCompletedWelcomeInProcess || isRecordingActive -> HomeRoute
-            else -> WelcomeRoute
+        if (initialCrop != null) {
+            PostRecordingCropRoute(
+                sessionId = initialCrop.sessionId,
+                recordingUri = initialCrop.recordingUri,
+                filePath = initialCrop.filePath
+            )
+        } else {
+            HomeRoute
         }
     }
 
@@ -94,7 +85,6 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
             }
         if (activeSessionId == req.sessionId) return@LaunchedEffect
 
-        application.hasCompletedWelcomeInProcess = true
         navController.navigate(
             PostRecordingCropRoute(
                 sessionId = req.sessionId,
@@ -111,18 +101,6 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
         navController = navController,
         startDestination = startRoute
     ) {
-        composable<WelcomeRoute> {
-            WelcomeScreen(
-                onEnter = {
-                    application.hasCompletedWelcomeInProcess = true
-                    navController.navigate(HomeRoute) {
-                        popUpTo<WelcomeRoute> { inclusive = true }
-                        launchSingleTop = true
-                    }
-                }
-            )
-        }
-
         composable<HomeRoute> {
             AeroGlassBackground {
                 Box(
@@ -154,7 +132,6 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
             PostRecordingCropScreen(
                 viewModel = cropViewModel,
                 onSaved = {
-                    application.hasCompletedWelcomeInProcess = true
                     homeViewModel.refreshRecordings()
                     navController.navigate(HomeRoute) {
                         popUpTo(0) { inclusive = true }
