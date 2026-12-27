@@ -1,24 +1,17 @@
 package com.example.framescope.encoding
 
 import android.annotation.SuppressLint
-import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioDeviceInfo
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.AudioTimestamp
-import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Process
-import com.example.framescope.data.AudioSourceMode
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 class NativeAudioCapture(
-    private val context: Context,
-    private val audioSourceMode: AudioSourceMode,
     private val projection: MediaProjection,
     private val encoder: NativeAudioEncoder,
     private val sampleRate: Int = EncodingSpec.AUDIO_SAMPLE_RATE,
@@ -78,36 +71,21 @@ class NativeAudioCapture(
         }
         val recordBufferBytes = maxOf(minBuffer * 4, alignedChunk * 8)
 
-        val audioRecord = when (audioSourceMode) {
-            AudioSourceMode.INTERNAL_AUDIO -> {
-                val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
-                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                    .build()
+        val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
+            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .build()
 
-                AudioRecord.Builder()
-                    .setAudioPlaybackCaptureConfig(playbackConfig)
-                    .setAudioFormat(audioFormat)
-                    .setBufferSizeInBytes(recordBufferBytes)
-                    .build()
-            }
-
-            AudioSourceMode.MICROPHONE -> {
-                val micRecord = AudioRecord.Builder()
-                    .setAudioSource(MediaRecorder.AudioSource.MIC)
-                    .setAudioFormat(audioFormat)
-                    .setBufferSizeInBytes(recordBufferBytes)
-                    .build()
-
-                runCatching { selectPreferredExternalMic(micRecord) }
-                micRecord
-            }
-        }
+        val audioRecord = AudioRecord.Builder()
+            .setAudioPlaybackCaptureConfig(playbackConfig)
+            .setAudioFormat(audioFormat)
+            .setBufferSizeInBytes(recordBufferBytes)
+            .build()
 
         check(audioRecord.state == AudioRecord.STATE_INITIALIZED) {
             runCatching { audioRecord.release() }
-            "AudioRecord initialization failed for $audioSourceMode."
+            "AudioRecord initialization failed for internal audio capture."
         }
 
         recorder = audioRecord
@@ -217,33 +195,6 @@ class NativeAudioCapture(
             }
         }, "AudioCaptureThread").apply {
             start()
-        }
-    }
-
-    private fun selectPreferredExternalMic(audioRecord: AudioRecord) {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        val inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-        val directExternalTypes = listOf(
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_USB_DEVICE,
-            AudioDeviceInfo.TYPE_WIRED_HEADSET
-        )
-        for (type in directExternalTypes) {
-            val match = inputs.firstOrNull { it.type == type }
-            if (match != null) {
-                audioRecord.setPreferredDevice(match)
-                return
-            }
-        }
-        val activeComm = audioManager.communicationDevice
-        if (activeComm != null &&
-            (activeComm.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                activeComm.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
-        ) {
-            val match = inputs.firstOrNull { it.type == activeComm.type }
-            if (match != null) {
-                audioRecord.setPreferredDevice(match)
-            }
         }
     }
 

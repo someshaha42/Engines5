@@ -16,11 +16,9 @@
     <string name="orientation_portrait_desc">Vertical for Full Screen &amp; Region</string>
     <string name="orientation_landscape">Landscape</string>
     <string name="orientation_landscape_desc">Horizontal for Full Screen &amp; Region</string>
-    <string name="section_audio_source">Audio Source</string>
+    <string name="section_encoder_and_audio">Encoder &amp; Audio</string>
     <string name="audio_internal">Internal Audio</string>
     <string name="audio_internal_desc">Device media &amp; app playback</string>
-    <string name="audio_mic">Microphone</string>
-    <string name="audio_mic_desc">External mic prioritized automatically</string>
     <string name="section_video_bitrate">Video Bitrate</string>
     <string name="custom_bitrate_hint">Custom Bitrate (Mbps)</string>
     <string name="section_region_border">Region Border Animation</string>
@@ -29,7 +27,6 @@
     <string name="border_hide">Hide</string>
     <string name="border_hide_desc">Clean borderless capture</string>
     <string name="section_gpu_rendering_api">GPU Rendering API</string>
-    <string name="section_video_encoder">Video Encoder</string>
     <string name="encoding_settings_title">Encoding Settings</string>
     <string name="recorded_videos_title">Recorded Videos</string>
     <string name="notification_channel_name">Screen Recording</string>

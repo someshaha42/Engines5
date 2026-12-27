@@ -9,8 +9,7 @@ enum class RecordingMode {
 }
 
 enum class AudioSourceMode {
-    INTERNAL_AUDIO,
-    MICROPHONE
+    INTERNAL_AUDIO
 }
 
 data class RegionBounds(

@@ -12,7 +12,6 @@ import android.view.Display
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -46,7 +45,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.StayCurrentLandscape
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Stop
@@ -78,6 +76,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -89,7 +88,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.framescope.R
-import com.example.framescope.data.AudioSourceMode
 import com.example.framescope.encoding.EncodingForegroundService
 import com.example.framescope.encoding.EncodingTab
 import com.example.framescope.encoding.RecordingOrientation
@@ -342,54 +340,14 @@ fun HomeScreen(
                             onRecordClick = ::onRecordButtonClicked
                         )
 
-                        if (isWideLayout) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    VideoEncoderSection(
-                                        selected = settings.videoCodec,
-                                        enabled = controlsEnabled,
-                                        onSelect = viewModel::selectVideoCodec
-                                    )
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    OrientationSection(
-                                        selected = settings.orientation,
-                                        enabled = controlsEnabled,
-                                        onSelect = viewModel::setOrientation
-                                    )
-                                    AudioSourceSection(
-                                        selected = settings.audioSource,
-                                        enabled = controlsEnabled,
-                                        onSelect = viewModel::setAudioSource
-                                    )
-                                }
-                            }
-                        } else {
-                            VideoEncoderSection(
-                                selected = settings.videoCodec,
-                                enabled = controlsEnabled,
-                                onSelect = viewModel::selectVideoCodec
-                            )
-                            OrientationSection(
-                                selected = settings.orientation,
-                                enabled = controlsEnabled,
-                                onSelect = viewModel::setOrientation
-                            )
-                            AudioSourceSection(
-                                selected = settings.audioSource,
-                                enabled = controlsEnabled,
-                                onSelect = viewModel::setAudioSource
-                            )
-                        }
+                        EncoderAndAudioSection(
+                            codec = settings.videoCodec
+                        )
+                        OrientationSection(
+                            selected = settings.orientation,
+                            enabled = controlsEnabled,
+                            onSelect = viewModel::setOrientation
+                        )
                     }
                 }
             }
@@ -398,89 +356,65 @@ fun HomeScreen(
 }
 
 @Composable
-private fun VideoEncoderSection(
-    selected: EncodingTab,
-    enabled: Boolean,
-    onSelect: (EncodingTab) -> Unit
+private fun EncoderAndAudioSection(
+    codec: EncodingTab
 ) {
     SectionCard(
-        title = stringResource(R.string.section_video_encoder),
-        compact = true,
-        trailing = {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = FrameScopeColors.SelectionBlueTint,
-                border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.35f))
-            ) {
-                Text(
-                    text = selected.shortName,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = FrameScopeColors.SelectionBlue,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.5.dp)
-                )
-            }
-        }
+        title = stringResource(R.string.section_encoder_and_audio),
+        compact = true
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            EncodingTab.entries.forEach { tab ->
-                val isSelected = selected == tab
-                VideoEncoderOptionCard(
-                    tab = tab,
-                    selected = isSelected,
-                    enabled = enabled,
-                    onClick = { onSelect(tab) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            FixedActiveOptionCard(
+                title = codec.shortName,
+                subtitle = "${codec.defaultBitrateMbps} Mbps • Hardware",
+                icon = Icons.Rounded.Videocam,
+                testTag = "encoder_card_h265",
+                modifier = Modifier.weight(1f)
+            )
+            FixedActiveOptionCard(
+                title = stringResource(R.string.audio_internal),
+                subtitle = "AAC-LC • Stereo",
+                icon = Icons.Rounded.GraphicEq,
+                testTag = "audio_internal_card",
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
 
 @Composable
-private fun VideoEncoderOptionCard(
-    tab: EncodingTab,
-    selected: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
+private fun FixedActiveOptionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    testTag: String,
     modifier: Modifier = Modifier
 ) {
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) FrameScopeColors.SelectionBlue else FrameScopeColors.GlassRimTop,
-        label = "codec_border"
-    )
-    val fillTop by animateColorAsState(
-        targetValue = if (selected) FrameScopeColors.SelectionBlueTint.copy(alpha = 0.28f) else FrameScopeColors.GlassFillTop,
-        label = "codec_bg_top"
-    )
-    val fillBottom by animateColorAsState(
-        targetValue = if (selected) FrameScopeColors.SelectionBlueTint.copy(alpha = 0.14f) else FrameScopeColors.InnerSurface,
-        label = "codec_bg_bottom"
-    )
     val shape = RoundedCornerShape(16.dp)
+    val borderColor = FrameScopeColors.SelectionBlue
 
     Box(
         modifier = modifier
-            .minimumInteractiveComponentSize()
             .clip(shape)
-            .background(Brush.linearGradient(listOf(fillTop, fillBottom)))
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                brush = Brush.linearGradient(
+            .background(
+                Brush.linearGradient(
                     listOf(
-                        borderColor,
-                        if (selected) borderColor.copy(alpha = 0.45f) else FrameScopeColors.GlassRimBottom
+                        FrameScopeColors.SelectionBlueTint.copy(alpha = 0.28f),
+                        FrameScopeColors.SelectionBlueTint.copy(alpha = 0.14f)
                     )
+                )
+            )
+            .border(
+                width = 1.5.dp,
+                brush = Brush.linearGradient(
+                    listOf(borderColor, borderColor.copy(alpha = 0.45f))
                 ),
                 shape = shape
             )
-            .clickable(enabled = enabled, onClick = onClick)
-            .testTag("encoder_card_${tab.name.lowercase()}")
+            .testTag(testTag)
     ) {
         Column(
             modifier = Modifier
@@ -498,39 +432,31 @@ private fun VideoEncoderOptionCard(
                         .size(28.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(
-                            brush = if (selected) {
-                                Brush.linearGradient(
-                                    listOf(FrameScopeColors.SelectionBlueLight, FrameScopeColors.SelectionBlue)
-                                )
-                            } else {
-                                Brush.linearGradient(
-                                    listOf(FrameScopeColors.GlassFillTop, FrameScopeColors.ElevatedSurface)
-                                )
-                            }
+                            brush = Brush.linearGradient(
+                                listOf(FrameScopeColors.SelectionBlueLight, FrameScopeColors.SelectionBlue)
+                            )
                         )
                         .border(
                             width = 1.dp,
-                            color = if (selected) Color.White.copy(alpha = 0.4f) else FrameScopeColors.GlassRimTop,
+                            color = Color.White.copy(alpha = 0.4f),
                             shape = RoundedCornerShape(8.dp)
                         ),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Videocam,
-                        contentDescription = null,
-                        tint = if (selected) Color.White else FrameScopeColors.TextSecondary,
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = Color.White,
                         modifier = Modifier.size(15.dp)
                     )
                 }
 
-                if (selected) {
-                    ActiveCheckBadge()
-                }
+                ActiveCheckBadge()
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    text = tab.displayName,
+                    text = title,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -540,13 +466,13 @@ private fun VideoEncoderOptionCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${tab.defaultBitrateMbps} Mbps • Hardware",
+                    text = subtitle,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontSize = 11.sp,
                         fontFeatureSettings = "tnum",
                         fontWeight = FontWeight.Medium
                     ),
-                    color = if (selected) FrameScopeColors.SelectionBlue else FrameScopeColors.TextSecondary,
+                    color = FrameScopeColors.SelectionBlue,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -817,44 +743,6 @@ private fun OrientationSection(
                 compact = true,
                 testTag = "orientation_landscape_card",
                 onClick = { onSelect(RecordingOrientation.LANDSCAPE) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AudioSourceSection(
-    selected: AudioSourceMode,
-    enabled: Boolean,
-    onSelect: (AudioSourceMode) -> Unit
-) {
-    SectionCard(
-        title = stringResource(R.string.section_audio_source),
-        compact = true
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            SelectableOptionCard(
-                title = stringResource(R.string.audio_internal),
-                icon = Icons.Rounded.GraphicEq,
-                selected = selected == AudioSourceMode.INTERNAL_AUDIO,
-                enabled = enabled,
-                compact = true,
-                testTag = "audio_internal_card",
-                onClick = { onSelect(AudioSourceMode.INTERNAL_AUDIO) },
-                modifier = Modifier.weight(1f)
-            )
-            SelectableOptionCard(
-                title = stringResource(R.string.audio_mic),
-                icon = Icons.Rounded.Mic,
-                selected = selected == AudioSourceMode.MICROPHONE,
-                enabled = enabled,
-                compact = true,
-                testTag = "audio_mic_card",
-                onClick = { onSelect(AudioSourceMode.MICROPHONE) },
                 modifier = Modifier.weight(1f)
             )
         }

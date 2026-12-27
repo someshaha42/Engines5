@@ -5,12 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.framescope.data.AppSettings
-import com.example.framescope.data.AudioSourceMode
 import com.example.framescope.data.RecordedVideo
 import com.example.framescope.data.RecordingMode
 import com.example.framescope.data.RecordingsRepository
 import com.example.framescope.data.SettingsRepository
-import com.example.framescope.encoding.EncodingTab
 import com.example.framescope.encoding.RecordingOrientation
 import com.example.framescope.encoding.RecordingSessionManager
 import com.example.framescope.encoding.RecordingSessionState
@@ -72,18 +70,6 @@ class HomeViewModel(
         }
     }
 
-    fun setAudioSource(source: AudioSourceMode) {
-        viewModelScope.launch {
-            settingsRepository.setAudioSource(source)
-        }
-    }
-
-    fun selectVideoCodec(tab: EncodingTab) {
-        viewModelScope.launch {
-            settingsRepository.setVideoCodec(tab)
-        }
-    }
-
     fun clearStatusMessage() {
         _statusMessage.value = null
     }
@@ -131,11 +117,7 @@ class HomeViewModel(
             RecordingOrientation.PORTRAIT -> "Portrait"
             RecordingOrientation.LANDSCAPE -> "Landscape"
         }
-        val audioLabel = when (currentSettings.audioSource) {
-            AudioSourceMode.INTERNAL_AUDIO -> "Internal Audio"
-            AudioSourceMode.MICROPHONE -> "Microphone"
-        }
-        return "$codecLabel (${dimensions.width}×${dimensions.height}) • $orientationLabel • $audioLabel"
+        return "$codecLabel (${dimensions.width}×${dimensions.height}) • $orientationLabel • Internal Audio"
     }
 
     class Factory(

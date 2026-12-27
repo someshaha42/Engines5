@@ -1,6 +1,5 @@
 package com.example.framescope.encoding
 
-import android.Manifest
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
@@ -9,7 +8,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -22,12 +20,10 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.widget.RemoteViews
-import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import com.example.framescope.MainActivity
 import com.example.framescope.R
-import com.example.framescope.data.AudioSourceMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -184,25 +180,10 @@ class EncodingForegroundService : Service() {
         cancelCropReadyNotification(applicationContext)
         val notification = createNotification("00:00:00", paused = false)
 
-        val audioSource = intent.getStringExtra(EXTRA_AUDIO_SOURCE)?.let { raw ->
-            runCatching { AudioSourceMode.valueOf(raw) }.getOrNull()
-        } ?: AudioSourceMode.INTERNAL_AUDIO
-
-        val hasMicPermission = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        val serviceTypes = if (audioSource == AudioSourceMode.MICROPHONE && hasMicPermission) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        }
-
         startForeground(
             NOTIFICATION_ID,
             notification,
-            serviceTypes
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         )
 
         try {
@@ -218,9 +199,7 @@ class EncodingForegroundService : Service() {
                 ?: error("MediaProjection could not be initialized.")
             projection = mediaProjection
 
-            val tab = intent.getStringExtra(EXTRA_TAB)?.let { raw ->
-                runCatching { EncodingTab.valueOf(raw) }.getOrNull()
-            } ?: EncodingTab.H265
+            val tab = EncodingTab.H265
 
             val orientation = intent.getStringExtra(EXTRA_ORIENTATION)?.let { raw ->
                 runCatching { RecordingOrientation.valueOf(raw) }.getOrNull()
@@ -260,7 +239,7 @@ class EncodingForegroundService : Service() {
 
             val targetWidth = vEncoder.configuredWidth
             val targetHeight = vEncoder.configuredHeight
-            val (audioSampleRate, audioChannelCount) = resolveNativeAudioFormat(audioSource)
+            val (audioSampleRate, audioChannelCount) = resolveNativeAudioFormat()
 
             val aEnc = NativeAudioEncoder(
                 muxer = nativeMuxer,
@@ -275,8 +254,6 @@ class EncodingForegroundService : Service() {
             }
 
             NativeAudioCapture(
-                context = applicationContext,
-                audioSourceMode = audioSource,
                 projection = mediaProjection,
                 encoder = aEnc,
                 sampleRate = audioSampleRate,
@@ -289,10 +266,7 @@ class EncodingForegroundService : Service() {
                 it.start()
             }
 
-            val activeAudioLabel = when (audioSource) {
-                AudioSourceMode.INTERNAL_AUDIO -> "Internal Audio"
-                AudioSourceMode.MICROPHONE -> "Microphone"
-            }
+            val activeAudioLabel = "Internal Audio"
 
             val rotationCoordinator = SurfaceRotationCoordinator().apply {
                 updateInputSize(targetWidth, targetHeight)
@@ -419,23 +393,16 @@ class EncodingForegroundService : Service() {
         }
     }
 
-    private fun resolveNativeAudioFormat(audioSource: AudioSourceMode): Pair<Int, Int> {
+    private fun resolveNativeAudioFormat(): Pair<Int, Int> {
         val am = getSystemService(AUDIO_SERVICE) as? AudioManager
         val mixerRate = am?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
             ?.toIntOrNull()
             ?.takeIf { it == 44_100 || it == 48_000 }
             ?: EncodingSpec.AUDIO_SAMPLE_RATE
 
-        // Match native channel layout cleanly without unnecessary Stereo<->Mono conversion:
-        // Internal playback mixer is stereo; microphone input is mono.
-        val preferredChannels = if (audioSource == AudioSourceMode.INTERNAL_AUDIO) 2 else 1
-        val preferredMask = if (preferredChannels == 2) {
-            AudioFormat.CHANNEL_IN_STEREO
-        } else {
-            AudioFormat.CHANNEL_IN_MONO
-        }
-        val effectiveChannels = if (preferredChannels == 2 &&
-            AudioRecord.getMinBufferSize(mixerRate, preferredMask, AudioFormat.ENCODING_PCM_16BIT) > 0
+        // Internal playback mixer is stereo; fall back to mono only if unsupported.
+        val effectiveChannels = if (
+            AudioRecord.getMinBufferSize(mixerRate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT) > 0
         ) {
             2
         } else {

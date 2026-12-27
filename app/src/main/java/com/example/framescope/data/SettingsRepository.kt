@@ -33,20 +33,12 @@ class SettingsRepository(private val context: Context) {
             runCatching { RecordingOrientation.valueOf(raw) }.getOrNull()
         } ?: RecordingOrientation.PORTRAIT
 
-        val audioSource = prefs[Keys.AUDIO_SOURCE]?.let { raw ->
-            runCatching { AudioSourceMode.valueOf(raw) }.getOrNull()
-        } ?: AudioSourceMode.INTERNAL_AUDIO
-
-        val videoCodec = prefs[Keys.VIDEO_CODEC]?.let { raw ->
-            runCatching { EncodingTab.valueOf(raw) }.getOrNull()
-        } ?: EncodingTab.H265
-
         AppSettings(
             recordingMode = RecordingMode.FULL_SCREEN,
             orientation = orientation,
-            audioSource = audioSource,
-            videoCodec = videoCodec,
-            bitrateMbps = videoCodec.defaultBitrateMbps,
+            audioSource = AudioSourceMode.INTERNAL_AUDIO,
+            videoCodec = EncodingTab.H265,
+            bitrateMbps = EncodingTab.H265.defaultBitrateMbps,
             showRegionBorder = false,
             regionBounds = RegionBounds(
                 leftFraction = prefs[Keys.REGION_LEFT] ?: 0.08f,
@@ -64,16 +56,6 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setOrientation(orientation: RecordingOrientation) {
         context.settingsDataStore.edit { it[Keys.ORIENTATION] = orientation.name }
-    }
-
-    suspend fun setAudioSource(source: AudioSourceMode) {
-        context.settingsDataStore.edit { it[Keys.AUDIO_SOURCE] = source.name }
-    }
-
-    suspend fun setVideoCodec(tab: EncodingTab) {
-        context.settingsDataStore.edit {
-            it[Keys.VIDEO_CODEC] = tab.name
-        }
     }
 
     suspend fun setShowRegionBorder(show: Boolean) {

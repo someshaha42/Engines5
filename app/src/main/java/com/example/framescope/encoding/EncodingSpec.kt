@@ -9,12 +9,6 @@ enum class EncodingTab(
     val shortName: String,
     val defaultBitrateMbps: Int
 ) {
-    H264(
-        mimeType = MediaFormat.MIMETYPE_VIDEO_AVC,
-        displayName = "H.264 (AVC)",
-        shortName = "H.264",
-        defaultBitrateMbps = 45
-    ),
     H265(
         mimeType = MediaFormat.MIMETYPE_VIDEO_HEVC,
         displayName = "H.265 (HEVC)",
