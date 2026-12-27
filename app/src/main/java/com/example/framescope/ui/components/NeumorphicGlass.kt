@@ -35,9 +35,7 @@ fun AeroGlassBackground(
     content: @Composable BoxScope.() -> Unit
 ) {
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(FrameScopeColors.Background),
+        modifier = modifier.fillMaxSize(),
         content = content
     )
 }

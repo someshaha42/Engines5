@@ -1,12 +1,10 @@
 package com.example.framescope.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -72,75 +70,41 @@ data class FrameScopeColorPalette(
     val insetTrack: Color
 )
 
-private val AeroGlassLightPalette = FrameScopeColorPalette(
-    isDark = false,
-    background = Color(0xFFEAF0FA),
-    backgroundSecondary = Color(0xFFF3F6FC),
-    cardSurface = Color(0xB8F5F8FF),
-    innerSurface = Color(0xFFE6EDF8),
-    elevatedSurface = Color(0xFFF1F5FD),
-    borderSubtle = Color(0x99FFFFFF),
-    textPrimary = Color(0xFF131C2E),
-    textSecondary = Color(0xFF4F5D78),
-    textMuted = Color(0xFF7B89A4),
-    selectionBlue = Color(0xFF2563EB),
-    selectionBlueLight = Color(0xFF60A5FA),
-    selectionBlueTint = Color(0x283B82F6),
-    selectionBlueIconBg = Color(0xFF2563EB),
-    recordRed = Color(0xFFE11D48),
-    recordRedDark = Color(0xFFBE123C),
-    specRedBorder = Color(0x66F43F5E),
-    specRedContainer = Color(0x1EE11D48),
-    specRedText = Color(0xFFBE123C),
-    readyGreen = Color(0xFF15803D),
-    readyGreenBg = Color(0x2016A34A),
-    neuShadowLight = Color(0xF2FFFFFF),
-    neuShadowDark = Color(0x9CB8C7E0),
-    glassFillTop = Color(0xCCFFFFFF),
-    glassFillBottom = Color(0x88EBF1FC),
-    glassRimTop = Color(0xE6FFFFFF),
-    glassRimBottom = Color(0x55C7D5EC),
-    ambientOrbOne = Color(0x5260A5FA),
-    ambientOrbTwo = Color(0x45818CF8),
-    ambientOrbThree = Color(0x3AF9A8D4),
-    insetTrack = Color(0xFFD9E3F2)
-)
-
-private val AeroGlassDarkPalette = FrameScopeColorPalette(
+private val TransparentWallpaperPalette = FrameScopeColorPalette(
     isDark = true,
-    background = Color(0xFF0C111D),
-    backgroundSecondary = Color(0xFF121928),
-    cardSurface = Color(0xA6172033),
-    innerSurface = Color(0xFF141C2B),
-    elevatedSurface = Color(0xFF1B2538),
-    borderSubtle = Color(0x2EFFFFFF),
-    textPrimary = Color(0xFFF1F5FD),
-    textSecondary = Color(0xFFA0AEC6),
-    textMuted = Color(0xFF6E7D99),
+    background = Color.Transparent,
+    backgroundSecondary = Color(0xE00C111D),
+    cardSurface = Color(0x7A0B0F17),
+    innerSurface = Color(0x700B0F17),
+    elevatedSurface = Color(0x8A0B0F17),
+    borderSubtle = Color(0x38FFFFFF),
+    textPrimary = Color(0xFFF8FAFC),
+    textSecondary = Color(0xFFE2E8F0),
+    textMuted = Color(0xFFCBD5E1),
     selectionBlue = Color(0xFF4F8BFF),
     selectionBlueLight = Color(0xFF93C5FD),
-    selectionBlueTint = Color(0x333B82F6),
+    selectionBlueTint = Color(0x523B82F6),
     selectionBlueIconBg = Color(0xFF2563EB),
     recordRed = Color(0xFFF43F5E),
     recordRedDark = Color(0xFFE11D48),
-    specRedBorder = Color(0x66FB7185),
-    specRedContainer = Color(0x26E11D48),
-    specRedText = Color(0xFFFB7185),
+    specRedBorder = Color(0x80FB7185),
+    specRedContainer = Color(0x4D881337),
+    specRedText = Color(0xFFFFB4C2),
     readyGreen = Color(0xFF4ADE80),
-    readyGreenBg = Color(0x2622C55E),
-    neuShadowLight = Color(0x55293650),
-    neuShadowDark = Color(0xCC04070D),
-    glassFillTop = Color(0x22FFFFFF),
-    glassFillBottom = Color(0x0E94A3B8),
-    glassRimTop = Color(0x42FFFFFF),
-    glassRimBottom = Color(0x12FFFFFF),
-    ambientOrbOne = Color(0x3D2563EB),
-    ambientOrbTwo = Color(0x336366F1),
-    ambientOrbThree = Color(0x260EA5E9),
-    insetTrack = Color(0xFF0A0F1A)
+    readyGreenBg = Color(0x4014532D),
+    neuShadowLight = Color.Transparent,
+    neuShadowDark = Color.Transparent,
+    glassFillTop = Color(0x700B0F17),
+    glassFillBottom = Color(0x550B0F17),
+    glassRimTop = Color(0x40FFFFFF),
+    glassRimBottom = Color(0x1FFFFFFF),
+    ambientOrbOne = Color.Transparent,
+    ambientOrbTwo = Color.Transparent,
+    ambientOrbThree = Color.Transparent,
+    insetTrack = Color(0x55000000)
 )
 
-private val LocalFrameScopeColors = staticCompositionLocalOf { AeroGlassLightPalette }
+private val LocalFrameScopeColors = staticCompositionLocalOf { TransparentWallpaperPalette }
 
 object FrameScopeColors {
     val IsDark: Boolean
@@ -260,53 +224,30 @@ private val FrameScopeShapes = Shapes(
     large = RoundedCornerShape(24.dp)
 )
 
-private val LightM3Scheme = lightColorScheme(
-    primary = Color(0xFF2563EB),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCE7FE),
-    onPrimaryContainer = Color(0xFF0F2B6B),
-    secondary = Color(0xFF4F5D78),
-    onSecondary = Color.White,
-    background = Color(0xFFEAF0FA),
-    onBackground = Color(0xFF131C2E),
-    surface = Color(0xFFF3F6FC),
-    onSurface = Color(0xFF131C2E),
-    surfaceVariant = Color(0xFFE1E9F6),
-    onSurfaceVariant = Color(0xFF4F5D78),
-    outline = Color(0xFF8A97B0),
-    outlineVariant = Color(0xFFC9D4E8),
-    error = Color(0xFFE11D48),
-    onError = Color.White
-)
-
-private val DarkM3Scheme = darkColorScheme(
+private val WallpaperM3Scheme = darkColorScheme(
     primary = Color(0xFF4F8BFF),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFF1A3365),
+    primaryContainer = Color(0x523B82F6),
     onPrimaryContainer = Color(0xFFDBEAFE),
-    secondary = Color(0xFFA0AEC6),
+    secondary = Color(0xFFE2E8F0),
     onSecondary = Color(0xFF0C111D),
-    background = Color(0xFF0C111D),
-    onBackground = Color(0xFFF1F5FD),
-    surface = Color(0xFF131A29),
-    onSurface = Color(0xFFF1F5FD),
-    surfaceVariant = Color(0xFF1B2538),
-    onSurfaceVariant = Color(0xFFA0AEC6),
-    outline = Color(0xFF6E7D99),
-    outlineVariant = Color(0xFF27334A),
+    background = Color.Transparent,
+    onBackground = Color(0xFFF8FAFC),
+    surface = Color(0x8A0B0F17),
+    onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = Color(0x700B0F17),
+    onSurfaceVariant = Color(0xFFE2E8F0),
+    outline = Color(0x55FFFFFF),
+    outlineVariant = Color(0x38FFFFFF),
     error = Color(0xFFF43F5E),
     onError = Color.White
 )
 
 @Composable
 fun FrameScopeTheme(content: @Composable () -> Unit) {
-    val darkTheme = isSystemInDarkTheme()
-    val colorScheme = if (darkTheme) DarkM3Scheme else LightM3Scheme
-    val palette = if (darkTheme) AeroGlassDarkPalette else AeroGlassLightPalette
-
-    CompositionLocalProvider(LocalFrameScopeColors provides palette) {
+    CompositionLocalProvider(LocalFrameScopeColors provides TransparentWallpaperPalette) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = WallpaperM3Scheme,
             typography = FrameScopeTypography,
             shapes = FrameScopeShapes,
             content = content
