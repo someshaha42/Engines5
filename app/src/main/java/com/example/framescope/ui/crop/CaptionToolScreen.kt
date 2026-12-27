@@ -236,6 +236,18 @@ fun CaptionToolScreen(
         }
     }
 
+    val fontImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) captionViewModel.importFont(uri, isEmoji = false)
+    }
+
+    val emojiImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) captionViewModel.importFont(uri, isEmoji = true)
+    }
+
     val srtImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -774,6 +786,7 @@ fun CaptionToolScreen(
                                         selectedTrackId = MAIN_TRACK_ID,
                                         currentTimelinePositionMs = state.currentVideoPositionMs,
                                         isTimelineScrubbing = state.isTimelineScrubbing,
+                                        showSolidGreenBackground = true,
                                         overlayContent = if (media.mediaType == CropMediaType.VIDEO && captionState.segments.isNotEmpty()) {
                                             {
                                                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -786,7 +799,9 @@ fun CaptionToolScreen(
                                                             positionMs = state.currentVideoPositionMs,
                                                             config = captionState.config,
                                                             fillSolidGreenBackground = false,
-                                                            drawBoundsGuide = false
+                                                            drawBoundsGuide = false,
+                                                            textTypeface = captionState.textTypeface,
+                                                            emojiTypeface = captionState.emojiTypeface
                                                         )
                                                     }
                                                 }
@@ -1123,7 +1138,19 @@ fun CaptionToolScreen(
                                     onSelect = captionViewModel::selectAnimationStyle
                                 )
 
-                                // 6. Word View (1..5), Visible Rows (1..5) & Bounded Caption Zoom Limit
+                                // Stroke, Shadow & Shadow Position (with custom HSV Color Picker)
+                                StrokeShadowPositionCard(
+                                    config = captionState.config,
+                                    onStrokeWidthChange = captionViewModel::updateStrokeWidthLive,
+                                    onStrokeColorChange = captionViewModel::updateStrokeColor,
+                                    onShadowStrengthChange = captionViewModel::updateShadowStrengthLive,
+                                    onShadowColorChange = captionViewModel::updateShadowColor,
+                                    onShadowOffsetChange = captionViewModel::updateShadowOffsetLive,
+                                    onResetShadowOffset = captionViewModel::resetShadowOffset,
+                                    onCommitStyleEdit = captionViewModel::commitStyleGesture
+                                )
+
+                                // Word View (1..5), Visible Rows (1..5) & Bounded Caption Zoom Limit
                                 WordViewAndRowsCard(
                                     wordView = captionState.config.wordView,
                                     visibleRows = captionState.config.visibleRows,
@@ -1134,6 +1161,17 @@ fun CaptionToolScreen(
                                     onSelectVisibleRows = captionViewModel::selectVisibleRows,
                                     onScaleChanged = captionViewModel::updateCaptionScaleLive,
                                     onScaleChangeFinished = captionViewModel::commitTransformGesture
+                                )
+
+                                // Side-by-side Choose Font & Choose Emoji (no headline)
+                                CaptionFontEmojiCard(
+                                    snapshot = captionState.fontSnapshot,
+                                    onPickNewFont = { fontImportLauncher.launch(arrayOf("*/*")) },
+                                    onSelectFont = { id -> captionViewModel.selectFont(id, isEmoji = false) },
+                                    onRemoveFont = { id -> captionViewModel.removeFont(id, isEmoji = false) },
+                                    onPickNewEmoji = { emojiImportLauncher.launch(arrayOf("*/*")) },
+                                    onSelectEmoji = { id -> captionViewModel.selectFont(id, isEmoji = true) },
+                                    onRemoveEmoji = { id -> captionViewModel.removeFont(id, isEmoji = true) }
                                 )
 
                                 // 8. SRT Import & Download

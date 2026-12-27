@@ -3,6 +3,7 @@ package com.example.framescope.ui.crop
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -15,6 +16,8 @@ import com.example.framescope.caption.CaptionAsrProgress
 import com.example.framescope.caption.CaptionAutoFitResult
 import com.example.framescope.caption.CaptionCanvasRenderer
 import com.example.framescope.caption.CaptionConfig
+import com.example.framescope.caption.CaptionFontManager
+import com.example.framescope.caption.CaptionFontSnapshot
 import com.example.framescope.caption.CaptionGenerationMode
 import com.example.framescope.caption.CaptionGreenScreenExporter
 import com.example.framescope.caption.CaptionProjectData
@@ -103,6 +106,11 @@ data class CaptionToolUiState(
     val maxCaptionScale: Float = 1f,
     val pendingAutoCropRect: NormalizedCropRect? = null,
 
+    // Custom imported text font & emoji font (managed separately)
+    val fontSnapshot: CaptionFontSnapshot = CaptionFontSnapshot(),
+    val textTypeface: Typeface? = null,
+    val emojiTypeface: Typeface? = null,
+
     // Export jobs (solid #00FF00 green screen MP4)
     val exportJobs: List<CropExportJob> = emptyList(),
     val lastExportedFilePath: String? = null,
@@ -133,6 +141,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
     private val projectsRepo = CropProjectsRepository(appContext, projectsFileName = "caption_projects.json")
     private val captionRepo = CaptionProjectRepository(appContext)
     private val modelManager = WhisperModelManager(appContext)
+    private val fontManager = CaptionFontManager(appContext)
     private val asrEngine = CaptionAsrEngine(appContext)
 
     private val _uiState = MutableStateFlow(CaptionToolUiState())
@@ -153,6 +162,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
             }
         }
         refreshModelSnapshot()
+        refreshFontSnapshot()
         refreshRecentProjects()
     }
 
@@ -161,6 +171,196 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
             val snap = modelManager.loadSnapshot()
             _uiState.update { it.copy(modelSnapshot = snap) }
         }
+    }
+
+    fun refreshFontSnapshot() {
+        viewModelScope.launch {
+            val snap = fontManager.loadSnapshot()
+            val textTf = CaptionFontManager.resolveTypeface(snap.selectedFont)
+            val emojiTf = CaptionFontManager.resolveTypeface(snap.selectedEmojiFont)
+            _uiState.update { cur ->
+                val syncedConfig = cur.config.copy(
+                    selectedFontId = snap.selectedFontId,
+                    selectedEmojiFontId = snap.selectedEmojiFontId
+                )
+                cur.copy(
+                    fontSnapshot = snap,
+                    textTypeface = textTf,
+                    emojiTypeface = emojiTf,
+                    config = syncedConfig
+                )
+            }
+        }
+    }
+
+    fun importFont(uri: Uri, isEmoji: Boolean) {
+        viewModelScope.launch {
+            val res = fontManager.importFont(uri, isEmoji)
+            val snap = fontManager.loadSnapshot()
+            val textTf = CaptionFontManager.resolveTypeface(snap.selectedFont)
+            val emojiTf = CaptionFontManager.resolveTypeface(snap.selectedEmojiFont)
+            res.fold(
+                onSuccess = { info ->
+                    _uiState.update { cur ->
+                        val nextCfg = cur.config.copy(
+                            selectedFontId = snap.selectedFontId,
+                            selectedEmojiFontId = snap.selectedEmojiFontId
+                        )
+                        val autoFit = computeAutoFit(cur.segments, nextCfg, cur.media, textTf, emojiTf)
+                        val nextMaxScale = autoFit?.maxSafeScale ?: cur.maxCaptionScale
+                        val finalCfg = if (autoFit != null) {
+                            nextCfg.copy(
+                                transform = nextCfg.transform.copy(
+                                    scale = nextCfg.transform.scale.coerceIn(0.15f, autoFit.maxSafeScale)
+                                )
+                            )
+                        } else nextCfg
+                        cur.copy(
+                            fontSnapshot = snap,
+                            textTypeface = textTf,
+                            emojiTypeface = emojiTf,
+                            config = finalCfg,
+                            maxCaptionScale = nextMaxScale,
+                            message = "${if (isEmoji) "Emoji font" else "Font"} added: ${info.displayName}"
+                        )
+                    }
+                    persistCurrentCaptionData()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(message = err.message ?: "Not supported — invalid font file.")
+                    }
+                }
+            )
+        }
+    }
+
+    fun selectFont(fontId: String?, isEmoji: Boolean) {
+        viewModelScope.launch {
+            val snap = fontManager.selectFont(fontId, isEmoji)
+            val textTf = CaptionFontManager.resolveTypeface(snap.selectedFont)
+            val emojiTf = CaptionFontManager.resolveTypeface(snap.selectedEmojiFont)
+            _uiState.update { cur ->
+                val nextCfg = cur.config.copy(
+                    selectedFontId = snap.selectedFontId,
+                    selectedEmojiFontId = snap.selectedEmojiFontId
+                )
+                val autoFit = computeAutoFit(cur.segments, nextCfg, cur.media, textTf, emojiTf)
+                val nextMaxScale = autoFit?.maxSafeScale ?: cur.maxCaptionScale
+                val finalCfg = if (autoFit != null) {
+                    nextCfg.copy(
+                        transform = nextCfg.transform.copy(
+                            scale = nextCfg.transform.scale.coerceIn(0.15f, autoFit.maxSafeScale)
+                        )
+                    )
+                } else nextCfg
+                cur.copy(
+                    fontSnapshot = snap,
+                    textTypeface = textTf,
+                    emojiTypeface = emojiTf,
+                    config = finalCfg,
+                    maxCaptionScale = nextMaxScale
+                )
+            }
+            persistCurrentCaptionData()
+        }
+    }
+
+    fun removeFont(fontId: String, isEmoji: Boolean) {
+        viewModelScope.launch {
+            val snap = fontManager.removeFont(fontId, isEmoji)
+            val textTf = CaptionFontManager.resolveTypeface(snap.selectedFont)
+            val emojiTf = CaptionFontManager.resolveTypeface(snap.selectedEmojiFont)
+            _uiState.update { cur ->
+                cur.copy(
+                    fontSnapshot = snap,
+                    textTypeface = textTf,
+                    emojiTypeface = emojiTf,
+                    config = cur.config.copy(
+                        selectedFontId = snap.selectedFontId,
+                        selectedEmojiFontId = snap.selectedEmojiFontId
+                    )
+                )
+            }
+            persistCurrentCaptionData()
+        }
+    }
+
+    // ---- Stroke, Shadow & Shadow Position ----
+
+    fun updateStrokeWidthLive(width: Float) {
+        beginTransformGesture()
+        _uiState.update { state ->
+            state.copy(config = state.config.copy(strokeWidth = width.coerceIn(0f, 100f)))
+        }
+    }
+
+    fun updateStrokeColor(colorArgb: Int) {
+        _uiState.update { state ->
+            state.copy(config = state.config.copy(strokeColorArgb = colorArgb))
+        }
+    }
+
+    fun updateShadowStrengthLive(strength: Float) {
+        beginTransformGesture()
+        _uiState.update { state ->
+            state.copy(config = state.config.copy(shadowStrength = strength.coerceIn(0f, 100f)))
+        }
+    }
+
+    fun updateShadowColor(colorArgb: Int) {
+        _uiState.update { state ->
+            state.copy(config = state.config.copy(shadowColorArgb = colorArgb))
+        }
+    }
+
+    fun updateShadowOffsetLive(offsetX: Float, offsetY: Float) {
+        beginTransformGesture()
+        _uiState.update { state ->
+            state.copy(
+                config = state.config.copy(
+                    shadowOffsetX = offsetX.coerceIn(-1f, 1f),
+                    shadowOffsetY = offsetY.coerceIn(-1f, 1f)
+                )
+            )
+        }
+    }
+
+    fun resetShadowOffset() {
+        beginTransformGesture()
+        _uiState.update { state ->
+            state.copy(config = state.config.copy(shadowOffsetX = 0f, shadowOffsetY = 0f))
+        }
+    }
+
+    fun commitStyleGesture() {
+        pendingGestureSnapshot?.let { before ->
+            val current = _uiState.value
+            if (before.config != current.config) {
+                undoStack.addLast(before)
+                if (undoStack.size > 40) undoStack.removeFirst()
+                redoStack.clear()
+                val autoFit = computeAutoFit(current.segments, current.config, current.media)
+                val nextMaxScale = autoFit?.maxSafeScale ?: current.maxCaptionScale
+                val finalCfg = if (autoFit != null) {
+                    current.config.copy(
+                        transform = current.config.transform.copy(
+                            scale = current.config.transform.scale.coerceIn(0.15f, autoFit.maxSafeScale)
+                        )
+                    )
+                } else current.config
+                _uiState.update {
+                    it.copy(
+                        config = finalCfg,
+                        maxCaptionScale = nextMaxScale,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty()
+                    )
+                }
+                persistCurrentCaptionData()
+            }
+        }
+        pendingGestureSnapshot = null
     }
 
     fun refreshRecentProjects() {
@@ -617,14 +817,18 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
     private fun computeAutoFit(
         segments: List<CaptionSegment>,
         config: CaptionConfig,
-        media: ImportedMediaInfo?
+        media: ImportedMediaInfo?,
+        textTf: Typeface? = _uiState.value.textTypeface,
+        emojiTf: Typeface? = _uiState.value.emojiTypeface
     ): CaptionAutoFitResult? {
         if (media == null || segments.isEmpty()) return null
         return CaptionCanvasRenderer.computeAutoFitAndCrop(
             segments = segments,
             config = config,
             canvasWidth = media.displayWidth,
-            canvasHeight = media.displayHeight
+            canvasHeight = media.displayHeight,
+            textTypeface = textTf,
+            emojiTypeface = emojiTf
         )
     }
 

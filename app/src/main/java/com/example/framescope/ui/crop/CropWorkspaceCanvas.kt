@@ -137,6 +137,7 @@ fun CropWorkspaceCanvas(
     isTimelineScrubbing: Boolean = false,
     onSelectTrack: (String) -> Unit = {},
     onPipBoxChanged: (Float, Float, Float) -> Unit = { _, _, _ -> },
+    showSolidGreenBackground: Boolean = false,
     overlayContent: (@Composable () -> Unit)? = null
 ) {
     val density = LocalDensity.current
@@ -712,6 +713,13 @@ fun CropWorkspaceCanvas(
                             onPositionChanged = onVideoPositionChanged,
                             onSeekHandled = onSeekHandled,
                             onPlaybackError = onVideoPlaybackEnded
+                        )
+                    }
+                    if (showSolidGreenBackground) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF00FF00))
                         )
                     }
                     overlayContent?.invoke()

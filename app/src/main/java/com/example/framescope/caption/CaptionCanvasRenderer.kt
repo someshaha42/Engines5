@@ -44,18 +44,105 @@ object CaptionCanvasRenderer {
 
     const val SOLID_GREEN_COLOR: Int = 0xFF00FF00.toInt()
 
+    private val defaultBoldTypeface: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = defaultBoldTypeface
         textAlign = Paint.Align.LEFT
     }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = defaultBoldTypeface
         textAlign = Paint.Align.LEFT
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = defaultBoldTypeface
+        textAlign = Paint.Align.LEFT
+        style = Paint.Style.FILL
+    }
     private val guideRect = RectF()
+
+    private data class FontRun(val text: String, val isEmoji: Boolean)
+
+    private fun isEmojiCodePoint(cp: Int): Boolean {
+        return cp in 0x1F300..0x1FAFF ||
+            cp in 0x2600..0x27BF ||
+            cp in 0x1F000..0x1F2FF ||
+            cp in 0x1F600..0x1F64F ||
+            cp in 0x1F680..0x1F6FF ||
+            cp in 0x1F900..0x1F9FF ||
+            cp in 0x1F1E6..0x1F1FF ||
+            cp == 0x203C || cp == 0x2049 || cp == 0x2139 ||
+            cp in 0x2194..0x21AA || cp in 0x231A..0x23FA ||
+            cp in 0x24C2..0x25FE || cp in 0x2B05..0x2B55 ||
+            cp == 0x3030 || cp == 0x303D || cp == 0x3297 || cp == 0x3299
+    }
+
+    private fun isEmojiModifierOrJoiner(cp: Int): Boolean {
+        return cp == 0xFE0F || cp == 0xFE0E || cp == 0x200D ||
+            cp == 0x20E3 || cp in 0x1F3FB..0x1F3FF
+    }
+
+    /**
+     * Splits text into contiguous non-emoji runs (drawn with the custom text font)
+     * and emoji runs (drawn with the custom emoji font when imported, otherwise system fallback).
+     */
+    private fun splitIntoFontRuns(text: String): List<FontRun> {
+        if (text.isEmpty()) return emptyList()
+        val runs = mutableListOf<FontRun>()
+        val buf = StringBuilder()
+        var currentIsEmoji: Boolean? = null
+        var i = 0
+        val len = text.length
+        while (i < len) {
+            val cp = text.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val nextCp = if (i + charCount < len) text.codePointAt(i + charCount) else -1
+            val isJoinOrMod = isEmojiModifierOrJoiner(cp)
+            val isEmojiHere = when {
+                isEmojiCodePoint(cp) -> true
+                nextCp == 0x20E3 -> true // keycap digits (#, *, 0-9)
+                isJoinOrMod && currentIsEmoji == true -> true
+                currentIsEmoji == true && buf.endsWith("\u200D") -> true
+                else -> false
+            }
+
+            if (currentIsEmoji == null) {
+                currentIsEmoji = isEmojiHere
+            } else if (isEmojiHere != currentIsEmoji) {
+                if (buf.isNotEmpty()) runs += FontRun(buf.toString(), currentIsEmoji)
+                buf.setLength(0)
+                currentIsEmoji = isEmojiHere
+            }
+            buf.appendCodePoint(cp)
+            i += charCount
+        }
+        if (buf.isNotEmpty() && currentIsEmoji != null) {
+            runs += FontRun(buf.toString(), currentIsEmoji)
+        }
+        return runs
+    }
+
+    private fun measureMixedTextWidth(
+        text: String,
+        primaryPaint: Paint,
+        primaryTypeface: Typeface,
+        emojiTypeface: Typeface?
+    ): Float {
+        if (emojiTypeface == null) {
+            primaryPaint.typeface = primaryTypeface
+            return primaryPaint.measureText(text)
+        }
+        var total = 0f
+        for (run in splitIntoFontRuns(text)) {
+            primaryPaint.typeface = if (run.isEmoji) emojiTypeface else primaryTypeface
+            total += primaryPaint.measureText(run.text)
+        }
+        primaryPaint.typeface = primaryTypeface
+        return total
+    }
 
     fun computeVisibleRows(
         segments: List<CaptionSegment>,
@@ -153,7 +240,9 @@ object CaptionCanvasRenderer {
         positionMs: Long,
         config: CaptionConfig,
         fillSolidGreenBackground: Boolean,
-        drawBoundsGuide: Boolean = false
+        drawBoundsGuide: Boolean = false,
+        textTypeface: Typeface? = null,
+        emojiTypeface: Typeface? = null
     ) {
         if (fillSolidGreenBackground) {
             canvas.drawColor(SOLID_GREEN_COLOR)
@@ -164,16 +253,34 @@ object CaptionCanvasRenderer {
         val rows = computeVisibleRows(segments, positionMs, config)
         if (rows.isEmpty()) return
 
+        val resolvedTextTf = textTypeface ?: defaultBoldTypeface
+        val resolvedEmojiTf = emojiTypeface
+
         val baseDim = min(width, height).toFloat().coerceAtLeast(120f)
-        // Unrestricted zoom: let the user scale freely without hitting an artificial canvas-edge cap
+        // Unrestricted zoom: caller enforces maxSafeScale
         val userScale = config.transform.scale.coerceAtLeast(0.15f)
         val baseFontPx = ((baseDim * (config.fontSizeSp / 340f)).coerceAtLeast(12f) * userScale).coerceAtLeast(6f)
 
         textPaint.letterSpacing = 0f
         textPaint.textSize = baseFontPx
+        textPaint.typeface = resolvedTextTf
+
+        // Map Stroke slider (0..100) cleanly to crisp rounded outer outline width
+        val strokeFraction = (config.strokeWidth.coerceIn(0f, 100f) / 100f) * 0.34f
+        val strokePx = if (config.strokeWidth > 0.5f) max(1f, baseFontPx * strokeFraction) else 0f
+        strokePaint.letterSpacing = 0f
         strokePaint.textSize = baseFontPx
-        strokePaint.strokeWidth = max(1.5f, baseFontPx * 0.14f)
-        strokePaint.color = Color.argb(225, 10, 14, 24)
+        strokePaint.typeface = resolvedTextTf
+        strokePaint.strokeWidth = strokePx
+
+        // Map Shadow slider (0..100) cleanly to soft blur radius + Position pad (-1..1) offset
+        val shadowActive = config.shadowStrength > 0.5f && Color.alpha(config.shadowColorArgb) > 2
+        val shadowRadiusPx = if (shadowActive) (config.shadowStrength.coerceIn(0f, 100f) / 100f) * baseFontPx * 0.38f else 0f
+        val shadowDx = config.shadowOffsetX.coerceIn(-1f, 1f) * baseFontPx * 0.28f
+        val shadowDy = config.shadowOffsetY.coerceIn(-1f, 1f) * baseFontPx * 0.28f
+        shadowPaint.letterSpacing = 0f
+        shadowPaint.textSize = baseFontPx
+        shadowPaint.typeface = resolvedTextTf
 
         val spaceWidth = textPaint.measureText(" ")
         val lineHeight = baseFontPx * 1.32f
@@ -189,7 +296,7 @@ object CaptionCanvasRenderer {
             row.words.map { token ->
                 LaidOutToken(
                     token = token,
-                    textWidth = textPaint.measureText(token.displayText),
+                    textWidth = measureMixedTextWidth(token.displayText, textPaint, resolvedTextTf, resolvedEmojiTf),
                     rowOffsetFromActive = row.rowOffsetFromActive
                 )
             }
@@ -324,19 +431,69 @@ object CaptionCanvasRenderer {
                 if (alpha > 0.01f && drawnText.isNotEmpty()) {
                     val wordCenterX = cursorX + item.textWidth * 0.5f
                     val drawAlpha = (Color.alpha(baseColor) * alpha).toInt().coerceIn(0, 255)
-                    val strokeAlpha = (225 * alpha).toInt().coerceIn(0, 255)
+                    val baseStrokeAlpha = Color.alpha(config.strokeColorArgb)
+                    val strokeAlpha = (baseStrokeAlpha * alpha).toInt().coerceIn(0, 255)
+                    val baseShadowAlpha = Color.alpha(config.shadowColorArgb)
+                    val shadowAlpha = (baseShadowAlpha * alpha).toInt().coerceIn(0, 255)
 
                     textPaint.color = Color.argb(drawAlpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
                     textPaint.letterSpacing = letterSpacing
-                    strokePaint.color = Color.argb(strokeAlpha, 10, 14, 24)
+                    strokePaint.color = Color.argb(
+                        strokeAlpha,
+                        Color.red(config.strokeColorArgb),
+                        Color.green(config.strokeColorArgb),
+                        Color.blue(config.strokeColorArgb)
+                    )
                     strokePaint.letterSpacing = letterSpacing
+                    shadowPaint.color = Color.argb(drawAlpha, 255, 255, 255)
+                    shadowPaint.letterSpacing = letterSpacing
+                    val shadowCol = Color.argb(
+                        shadowAlpha,
+                        Color.red(config.shadowColorArgb),
+                        Color.green(config.shadowColorArgb),
+                        Color.blue(config.shadowColorArgb)
+                    )
+
+                    val runs = if (resolvedEmojiTf != null) {
+                        splitIntoFontRuns(drawnText)
+                    } else {
+                        listOf(FontRun(drawnText, isEmoji = false))
+                    }
 
                     canvas.save()
                     canvas.translate(wordCenterX, lineCenterY + translateY)
                     canvas.scale(scaleX, scaleY)
-                    val drawOffsetX = -item.textWidth * 0.5f
-                    canvas.drawText(drawnText, drawOffsetX, baselineOffset, strokePaint)
-                    canvas.drawText(drawnText, drawOffsetX, baselineOffset, textPaint)
+                    var runX = -item.textWidth * 0.5f
+
+                    for (run in runs) {
+                        val runTf = if (run.isEmoji && resolvedEmojiTf != null) resolvedEmojiTf else resolvedTextTf
+                        val drawStrokeOnRun = strokePx > 0.5f && strokeAlpha > 0 && !(run.isEmoji && resolvedEmojiTf != null)
+
+                        // 1. Shadow pass behind glyph/stroke
+                        if (shadowActive && shadowAlpha > 0) {
+                            shadowPaint.typeface = runTf
+                            shadowPaint.setShadowLayer(
+                                max(0.5f, shadowRadiusPx),
+                                shadowDx,
+                                shadowDy,
+                                shadowCol
+                            )
+                            canvas.drawText(run.text, runX, baselineOffset, shadowPaint)
+                            shadowPaint.clearShadowLayer()
+                        }
+
+                        // 2. Crisp rounded outer stroke pass
+                        if (drawStrokeOnRun) {
+                            strokePaint.typeface = runTf
+                            canvas.drawText(run.text, runX, baselineOffset, strokePaint)
+                        }
+
+                        // 3. Pure white fill pass (or native color emoji font glyphs)
+                        textPaint.typeface = runTf
+                        canvas.drawText(run.text, runX, baselineOffset, textPaint)
+
+                        runX += textPaint.measureText(run.text)
+                    }
                     canvas.restore()
                 }
 
@@ -344,9 +501,14 @@ object CaptionCanvasRenderer {
             }
         }
 
-        // Reset letterSpacing so future measurements remain clean
+        // Reset mutable paint state cleanly
         textPaint.letterSpacing = 0f
+        textPaint.typeface = defaultBoldTypeface
         strokePaint.letterSpacing = 0f
+        strokePaint.typeface = defaultBoldTypeface
+        shadowPaint.letterSpacing = 0f
+        shadowPaint.typeface = defaultBoldTypeface
+        shadowPaint.clearShadowLayer()
     }
 
     private fun computePopScale(p: Float): Float {
@@ -386,7 +548,9 @@ object CaptionCanvasRenderer {
         segments: List<CaptionSegment>,
         config: CaptionConfig,
         canvasWidth: Int,
-        canvasHeight: Int
+        canvasHeight: Int,
+        textTypeface: Typeface? = null,
+        emojiTypeface: Typeface? = null
     ): CaptionAutoFitResult? {
         if (segments.isEmpty() || canvasWidth <= 2 || canvasHeight <= 2) return null
 
@@ -402,9 +566,10 @@ object CaptionCanvasRenderer {
         val baseDim = min(cw, ch).coerceAtLeast(120f)
         val unitFontAtScale1 = (baseDim * (config.fontSizeSp / 340f)).coerceAtLeast(1f)
 
+        val resolvedTextTf = textTypeface ?: defaultBoldTypeface
         val refFontPx = 100f
         val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            typeface = resolvedTextTf
             textSize = refFontPx
             letterSpacing = 0f
         }
@@ -412,6 +577,7 @@ object CaptionCanvasRenderer {
         val fm = measurePaint.fontMetrics
         val glyphHeightRatio = ((fm.descent - fm.ascent) / refFontPx).coerceAtLeast(1.05f)
         val lineHeightRatio = 1.32f
+        val strokeRatio = ((config.strokeWidth.coerceIn(0f, 100f) / 100f) * 0.34f).coerceAtLeast(0.06f)
 
         val maxScaleX: Float
         val maxScaleY: Float
@@ -448,21 +614,21 @@ object CaptionCanvasRenderer {
                 var rowWidthRef = 0f
                 var maxWordWidthRef = 0f
                 row.words.forEachIndexed { idx, w ->
-                    val ww = measurePaint.measureText(w.displayText)
+                    val ww = measureMixedTextWidth(w.displayText, measurePaint, resolvedTextTf, emojiTypeface)
                     rowWidthRef += ww
                     if (ww > maxWordWidthRef) maxWordWidthRef = ww
                     if (idx > 0) rowWidthRef += spaceRef
                 }
                 val animExtraX = (maxScaleX - 1f).coerceAtLeast(0f) * maxWordWidthRef +
                     if (config.animationStyle == CaptionAnimationStyle.EXPANDING) refFontPx * 0.18f else 0f
-                val strokeExtraX = refFontPx * 0.16f * maxScaleX
+                val strokeExtraX = refFontPx * strokeRatio * maxScaleX
                 val ratio = ((rowWidthRef + animExtraX + strokeExtraX) / refFontPx).coerceAtLeast(0.5f)
                 if (ratio > maxRowWidthRatio) maxRowWidthRatio = ratio
             }
         }
 
         val coreHeightRatio = ((maxRowCount - 1) * lineHeightRatio) + (glyphHeightRatio * maxScaleY)
-        val strokeExtraY = 0.16f * maxScaleY
+        val strokeExtraY = strokeRatio * maxScaleY
         val totalHeightRatio = coreHeightRatio + extraTopFontRatio + extraBottomFontRatio + strokeExtraY
 
         // Fit right near canvas boundaries with a clean safe margin so text never clips

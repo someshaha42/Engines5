@@ -123,7 +123,15 @@ data class CaptionConfig(
     val wordHighlighting: Boolean = true,
     val globalVisible: Boolean = true,
     val transform: CaptionTransform = CaptionTransform(),
-    val fontSizeSp: Float = 30f
+    val fontSizeSp: Float = 30f,
+    val strokeWidth: Float = 20f,
+    val strokeColorArgb: Int = 0xE10A0E18.toInt(),
+    val shadowStrength: Float = 0f,
+    val shadowColorArgb: Int = 0xCC000000.toInt(),
+    val shadowOffsetX: Float = 0f,
+    val shadowOffsetY: Float = 0f,
+    val selectedFontId: String? = null,
+    val selectedEmojiFontId: String? = null
 )
 
 @Serializable

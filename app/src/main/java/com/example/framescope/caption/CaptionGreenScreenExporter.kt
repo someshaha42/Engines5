@@ -122,6 +122,8 @@ object CaptionGreenScreenExporter {
             val dstRect = Rect(0, 0, safeW, safeH)
             val reusableBitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
             val bmpCanvas = Canvas(reusableBitmap)
+            val textTypeface = CaptionFontManager.resolveTypefaceById(context, config.selectedFontId, isEmoji = false)
+            val emojiTypeface = CaptionFontManager.resolveTypefaceById(context, config.selectedEmojiFontId, isEmoji = true)
 
             val activeMuxer = muxer
             fun drainEncoder(endOfStream: Boolean) {
@@ -179,7 +181,9 @@ object CaptionGreenScreenExporter {
                     positionMs = positionMs,
                     config = config,
                     fillSolidGreenBackground = true,
-                    drawBoundsGuide = false
+                    drawBoundsGuide = false,
+                    textTypeface = textTypeface,
+                    emojiTypeface = emojiTypeface
                 )
 
                 val surfaceCanvas = inputSurface.lockCanvas(dstRect)
