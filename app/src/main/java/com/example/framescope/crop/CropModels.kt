@@ -3,7 +3,6 @@ package com.example.framescope.crop
 import android.media.MediaMuxer
 import android.net.Uri
 import com.example.framescope.capability.OptionSupportInfo
-import com.example.framescope.greenscreen.GreenScreenConfig
 import kotlinx.serialization.Serializable
 
 enum class CropImportSource {
@@ -288,8 +287,7 @@ data class CropExportJob(
     val hasSavedEditSnapshot: Boolean = false,
     val objectZoom: Float = 1f,
     val objectPanX: Float = 0f,
-    val objectPanY: Float = 0f,
-    val greenScreenConfig: GreenScreenConfig? = null
+    val objectPanY: Float = 0f
 )
 
 @Serializable
@@ -324,8 +322,7 @@ data class CropExportHistoryItem(
     val hasSavedEditSnapshot: Boolean = false,
     val objectZoom: Float = 1f,
     val objectPanX: Float = 0f,
-    val objectPanY: Float = 0f,
-    val greenScreenConfig: GreenScreenConfig? = null
+    val objectPanY: Float = 0f
 ) {
     val mediaType: CropMediaType
         get() = runCatching { CropMediaType.valueOf(mediaTypeName) }.getOrDefault(CropMediaType.VIDEO)
@@ -368,8 +365,7 @@ data class CropProjectRecord(
     val exportHistory: List<CropExportHistoryItem> = emptyList(),
     val objectZoom: Float = 1f,
     val objectPanX: Float = 0f,
-    val objectPanY: Float = 0f,
-    val greenScreenConfig: GreenScreenConfig? = null
+    val objectPanY: Float = 0f
 ) {
     val mediaType: CropMediaType
         get() = runCatching { CropMediaType.valueOf(mediaTypeName) }.getOrDefault(CropMediaType.VIDEO)

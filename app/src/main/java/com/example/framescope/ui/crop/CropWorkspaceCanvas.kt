@@ -88,6 +88,8 @@ import kotlinx.coroutines.isActive
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+const val MAIN_TRACK_ID = "main_track"
+
 private enum class CropDragTarget {
     NONE,
     OUTSIDE_CROP,

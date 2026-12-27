@@ -5,8 +5,11 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.framescope.crop.CropAspectRatio
 import com.example.framescope.crop.CropExportState
 import com.example.framescope.crop.CropMediaInspector
+import com.example.framescope.crop.CropMediaType
+import com.example.framescope.crop.CropProjectRecord
 import com.example.framescope.crop.ImportedMediaInfo
 import com.example.framescope.crop.NormalizedCropRect
 import com.example.framescope.crop.VideoContainerFormat
@@ -38,11 +41,36 @@ data class PostRecordingCropUiState(
     val media: ImportedMediaInfo? = null,
     val loadError: String? = null,
     val cropRect: NormalizedCropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+    val aspectRatio: CropAspectRatio = CropAspectRatio.FREE,
+    val customAspectWidth: String = "4",
+    val customAspectHeight: String = "3",
+    val customAspectError: String? = null,
     val outputWidth: Int = 0,
     val outputHeight: Int = 0,
     val isPlaying: Boolean = true,
+    val videoVolume: Float = 1f,
+    val currentVideoPositionMs: Long = 0L,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L,
+    val seekRequestMs: Long? = null,
+    val isTimelineScrubbing: Boolean = false,
     val saveState: PostRecordingSaveState = PostRecordingSaveState.Idle
 ) {
+    val activeAspectRatioValue: Float?
+        get() = when (aspectRatio) {
+            CropAspectRatio.FREE -> null
+            CropAspectRatio.CUSTOM -> {
+                val w = customAspectWidth.toFloatOrNull()
+                val h = customAspectHeight.toFloatOrNull()
+                if (w != null && h != null && w > 0f && h > 0f) {
+                    (w / h).coerceIn(0.05f, 20f)
+                } else {
+                    null
+                }
+            }
+            else -> aspectRatio.ratio
+        }
+
     val canSave: Boolean
         get() = !isLoading &&
             media != null &&
@@ -90,8 +118,15 @@ class PostRecordingCropViewModel(
                             media = info,
                             loadError = null,
                             cropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+                            aspectRatio = CropAspectRatio.FREE,
+                            customAspectError = null,
                             outputWidth = outW,
-                            outputHeight = outH
+                            outputHeight = outH,
+                            currentVideoPositionMs = 0L,
+                            trimStartMs = 0L,
+                            trimEndMs = info.durationMs.coerceAtLeast(0L),
+                            seekRequestMs = null,
+                            isTimelineScrubbing = false
                         )
                     }
                 },
@@ -146,6 +181,225 @@ class PostRecordingCropViewModel(
         }
     }
 
+    fun selectAspectRatio(ratio: CropAspectRatio) {
+        val stateBefore = _uiState.value
+        val info = stateBefore.media ?: return
+        if (stateBefore.saveState is PostRecordingSaveState.Saving || stateBefore.saveState is PostRecordingSaveState.Saved) {
+            return
+        }
+
+        val targetRatio = when (ratio) {
+            CropAspectRatio.FREE -> null
+            CropAspectRatio.CUSTOM -> {
+                val parsedW = stateBefore.customAspectWidth.toFloatOrNull()
+                val parsedH = stateBefore.customAspectHeight.toFloatOrNull()
+                if (parsedW != null && parsedH != null && parsedW > 0f && parsedH > 0f) {
+                    (parsedW / parsedH).coerceIn(0.05f, 20f)
+                } else {
+                    1f
+                }
+            }
+            else -> ratio.ratio
+        }
+
+        val nextRect = if (targetRatio == null) {
+            stateBefore.cropRect
+        } else {
+            computeCenteredCropRect(info.displayWidth, info.displayHeight, targetRatio)
+        }
+        val (outW, outH) = computeEvenOutputDimensions(info, nextRect)
+        _uiState.update {
+            it.copy(
+                aspectRatio = ratio,
+                cropRect = nextRect,
+                outputWidth = outW,
+                outputHeight = outH,
+                customAspectError = null
+            )
+        }
+    }
+
+    fun updateCustomAspectRatio(widthStr: String, heightStr: String) {
+        val stateBefore = _uiState.value
+        val cleanW = widthStr.filter { it.isDigit() || it == '.' }
+        val cleanH = heightStr.filter { it.isDigit() || it == '.' }
+        val wVal = cleanW.toFloatOrNull()
+        val hVal = cleanH.toFloatOrNull()
+        val info = stateBefore.media
+
+        if (wVal == null || hVal == null || wVal <= 0f || hVal <= 0f) {
+            _uiState.update {
+                it.copy(
+                    aspectRatio = CropAspectRatio.CUSTOM,
+                    customAspectWidth = cleanW,
+                    customAspectHeight = cleanH,
+                    customAspectError = "Enter positive ratio numbers"
+                )
+            }
+            return
+        }
+
+        val targetRatio = (wVal / hVal).coerceIn(0.05f, 20f)
+        val centered = if (info != null) {
+            computeCenteredCropRect(info.displayWidth, info.displayHeight, targetRatio)
+        } else {
+            NormalizedCropRect()
+        }
+        val (outW, outH) = if (info != null) {
+            computeEvenOutputDimensions(info, centered)
+        } else {
+            0 to 0
+        }
+        _uiState.update {
+            it.copy(
+                aspectRatio = CropAspectRatio.CUSTOM,
+                customAspectWidth = cleanW,
+                customAspectHeight = cleanH,
+                customAspectError = null,
+                cropRect = centered,
+                outputWidth = outW,
+                outputHeight = outH
+            )
+        }
+    }
+
+    fun toggleVideoPlayPause() {
+        _uiState.update { state ->
+            val info = state.media ?: return@update state
+            if (info.mediaType != CropMediaType.VIDEO) return@update state
+            val nextPlay = !state.isPlaying
+            val totalDur = info.durationMs.coerceAtLeast(0L)
+            val curPos = state.currentVideoPositionMs
+            val trimStart = state.trimStartMs.coerceIn(0L, totalDur)
+            val trimEnd = if (state.trimEndMs > trimStart) state.trimEndMs.coerceAtMost(totalDur) else totalDur
+            val resetPos = if (nextPlay && (curPos < trimStart || (trimEnd > trimStart && curPos >= trimEnd - 40L))) {
+                trimStart
+            } else {
+                curPos
+            }
+            val seekTarget = if (nextPlay && resetPos != curPos) resetPos else null
+            state.copy(
+                isPlaying = nextPlay,
+                isTimelineScrubbing = false,
+                currentVideoPositionMs = resetPos,
+                seekRequestMs = seekTarget ?: state.seekRequestMs
+            )
+        }
+    }
+
+    fun setVideoPlaying(playing: Boolean) {
+        _uiState.update { it.copy(isPlaying = playing) }
+    }
+
+    fun setVideoVolume(volume: Float) {
+        _uiState.update { it.copy(videoVolume = volume.coerceIn(0f, 1f)) }
+    }
+
+    fun updateVideoPosition(positionMs: Long) {
+        val info = _uiState.value.media ?: return
+        val maxDur = info.durationMs.coerceAtLeast(0L)
+        _uiState.update {
+            it.copy(currentVideoPositionMs = positionMs.coerceIn(0L, maxDur))
+        }
+    }
+
+    fun beginTimelineScrub() {
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                isTimelineScrubbing = true
+            )
+        }
+    }
+
+    fun scrubTimelineTo(positionMs: Long) {
+        val info = _uiState.value.media ?: return
+        val maxDur = info.durationMs.coerceAtLeast(1L)
+        val clamped = positionMs.coerceIn(0L, maxDur)
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                isTimelineScrubbing = true,
+                currentVideoPositionMs = clamped,
+                seekRequestMs = clamped
+            )
+        }
+    }
+
+    fun endTimelineScrub() {
+        _uiState.update { state ->
+            state.copy(
+                isTimelineScrubbing = false,
+                seekRequestMs = state.currentVideoPositionMs
+            )
+        }
+    }
+
+    fun seekVideo(positionMs: Long, autoPlay: Boolean) {
+        val info = _uiState.value.media ?: return
+        val maxDur = info.durationMs.coerceAtLeast(0L)
+        val clamped = positionMs.coerceIn(0L, maxDur)
+        _uiState.update { state ->
+            state.copy(
+                currentVideoPositionMs = clamped,
+                seekRequestMs = clamped,
+                isPlaying = if (autoPlay) true else state.isPlaying
+            )
+        }
+    }
+
+    fun updateTrimRange(startMs: Long, endMs: Long) {
+        val info = _uiState.value.media ?: return
+        val duration = info.durationMs
+        if (duration <= 0L) return
+        val minSpan = minOf(500L, duration)
+        val clampedStart = startMs.coerceIn(0L, (duration - minSpan).coerceAtLeast(0L))
+        val clampedEnd = endMs.coerceIn((clampedStart + minSpan).coerceAtMost(duration), duration)
+        _uiState.update {
+            it.copy(
+                trimStartMs = clampedStart,
+                trimEndMs = clampedEnd
+            )
+        }
+    }
+
+    fun clearSeekRequest() {
+        _uiState.update { it.copy(seekRequestMs = null) }
+    }
+
+    fun buildLivePreviewProjectRecord(): CropProjectRecord? {
+        val state = _uiState.value
+        val media = state.media ?: return null
+        val file = File(originalFilePath)
+        val uriString = if (file.exists() && file.length() > 0L) {
+            Uri.fromFile(file).toString()
+        } else {
+            recordingUriString
+        }
+        return CropProjectRecord(
+            id = "post_crop_preview_$sessionId",
+            title = media.displayName.ifBlank { "Recording" },
+            mediaTypeName = CropMediaType.VIDEO.name,
+            sourceUriString = uriString,
+            localCopyPath = originalFilePath.takeIf { it.isNotBlank() },
+            cropLeft = state.cropRect.left,
+            cropTop = state.cropRect.top,
+            cropRight = state.cropRect.right,
+            cropBottom = state.cropRect.bottom,
+            aspectRatioName = state.aspectRatio.name,
+            customAspectWidth = state.customAspectWidth,
+            customAspectHeight = state.customAspectHeight,
+            trimStartMs = state.trimStartMs,
+            trimEndMs = if (state.trimEndMs > state.trimStartMs) state.trimEndMs else media.durationMs,
+            outputWidth = state.outputWidth,
+            outputHeight = state.outputHeight,
+            durationMs = media.durationMs,
+            objectZoom = 1f,
+            objectPanX = 0f,
+            objectPanY = 0f
+        )
+    }
+
     fun saveCroppedRecording() {
         val current = _uiState.value
         val media = current.media ?: return
@@ -171,6 +425,12 @@ class PostRecordingCropViewModel(
                     container = VideoContainerFormat.MP4,
                     isOriginal = true
                 )
+                val safeTrimStart = current.trimStartMs.coerceIn(0L, media.durationMs.coerceAtLeast(0L))
+                val safeTrimEnd = if (current.trimEndMs > safeTrimStart) {
+                    current.trimEndMs.coerceAtMost(media.durationMs.coerceAtLeast(safeTrimStart))
+                } else {
+                    media.durationMs
+                }
 
                 val result = VideoCropProcessor.exportCroppedVideo(
                     context = appContext,
@@ -178,9 +438,10 @@ class PostRecordingCropViewModel(
                     cropRect = current.cropRect,
                     formatOption = formatOption,
                     targetBitrateBps = targetBitrateBps,
-                    trimStartMs = 0L,
-                    trimEndMs = media.durationMs,
+                    trimStartMs = safeTrimStart,
+                    trimEndMs = safeTrimEnd,
                     allowLosslessPassthrough = true,
+                    mainVolume = 1f,
                     destinationFile = destinationFile,
                     highQualityMode = true,
                     onProgress = { progress, statusText ->
@@ -284,6 +545,27 @@ class PostRecordingCropViewModel(
         val qualityFloorBps = (safeW.toDouble() * safeH.toDouble() * fpsScale * bpp).toLong()
         val desiredBps = maxOf(original, qualityFloorBps)
         return desiredBps.coerceIn(500_000L, 100_000_000L).toInt()
+    }
+
+    private fun computeCenteredCropRect(
+        dispW: Int,
+        dispH: Int,
+        targetRatio: Float
+    ): NormalizedCropRect {
+        val srcRatio = dispW.toFloat() / dispH.toFloat().coerceAtLeast(1f)
+        val (wFrac, hFrac) = if (targetRatio >= srcRatio) {
+            1f to (srcRatio / targetRatio).coerceIn(0.05f, 1f)
+        } else {
+            (targetRatio / srcRatio).coerceIn(0.05f, 1f) to 1f
+        }
+        val left = (1f - wFrac) / 2f
+        val top = (1f - hFrac) / 2f
+        return NormalizedCropRect(
+            left = left,
+            top = top,
+            right = left + wFrac,
+            bottom = top + hFrac
+        )
     }
 
     private fun computeEvenOutputDimensions(

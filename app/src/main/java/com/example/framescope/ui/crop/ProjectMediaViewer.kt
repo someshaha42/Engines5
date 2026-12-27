@@ -1258,7 +1258,7 @@ internal fun ProjectMediaViewer(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = formatTimelineMs(displayPos),
+                                    text = formatPostCropTimelineMs(displayPos),
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontFamily = FontFamily.Default,
                                         fontFeatureSettings = "tnum",
@@ -1293,7 +1293,7 @@ internal fun ProjectMediaViewer(
                                 )
 
                                 Text(
-                                    text = formatTimelineMs(safeDuration),
+                                    text = formatPostCropTimelineMs(safeDuration),
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontFamily = FontFamily.Default,
                                         fontFeatureSettings = "tnum",

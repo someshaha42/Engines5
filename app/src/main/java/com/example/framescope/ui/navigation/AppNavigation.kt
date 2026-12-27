@@ -1,9 +1,13 @@
 package com.example.framescope.ui.navigation
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -15,14 +19,11 @@ import com.example.framescope.FrameScopeApplication
 import com.example.framescope.encoding.RecordingSessionManager
 import com.example.framescope.encoding.RecordingSessionState
 import com.example.framescope.ui.EncodingSettingsScreen
+import com.example.framescope.ui.HomeScreen
 import com.example.framescope.ui.HomeViewModel
-import com.example.framescope.ui.MainTabsScreen
 import com.example.framescope.ui.RecordedVideosScreen
 import com.example.framescope.ui.VideoPlayerScreen
-import com.example.framescope.ui.crop.CaptionToolScreen
-import com.example.framescope.ui.crop.CropToolScreen
-import com.example.framescope.ui.crop.CutoutToolScreen
-import com.example.framescope.ui.crop.GreenScreenToolScreen
+import com.example.framescope.ui.components.AeroGlassBackground
 import com.example.framescope.ui.crop.PostRecordingCropScreen
 import com.example.framescope.ui.crop.PostRecordingCropViewModel
 import com.example.framescope.ui.welcome.WelcomeScreen
@@ -49,18 +50,6 @@ data class PostRecordingCropRoute(
     val recordingUri: String,
     val filePath: String
 )
-
-@Serializable
-data object CropToolRoute
-
-@Serializable
-data object GreenScreenToolRoute
-
-@Serializable
-data object CaptionToolRoute
-
-@Serializable
-data object CutoutToolRoute
 
 @Composable
 fun FrameScopeNavHost(application: FrameScopeApplication) {
@@ -135,15 +124,19 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
         }
 
         composable<HomeRoute> {
-            MainTabsScreen(
-                homeViewModel = homeViewModel,
-                onOpenSettings = { navController.navigate(EncodingSettingsRoute) },
-                onOpenRecordedVideos = { navController.navigate(RecordedVideosRoute) },
-                onOpenCropTool = { navController.navigate(CropToolRoute) },
-                onOpenGreenScreenTool = { navController.navigate(GreenScreenToolRoute) },
-                onOpenCaptionTool = { navController.navigate(CaptionToolRoute) },
-                onOpenCutoutTool = { navController.navigate(CutoutToolRoute) }
-            )
+            AeroGlassBackground {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                ) {
+                    HomeScreen(
+                        viewModel = homeViewModel,
+                        onOpenSettings = { navController.navigate(EncodingSettingsRoute) },
+                        onOpenRecordedVideos = { navController.navigate(RecordedVideosRoute) }
+                    )
+                }
+            }
         }
 
         composable<PostRecordingCropRoute> { backStackEntry ->
@@ -196,42 +189,6 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
             VideoPlayerScreen(
                 filePath = route.filePath,
                 onBack = { navController.popBackStack() }
-            )
-        }
-
-        composable<CropToolRoute> {
-            CropToolScreen(
-                onBack = { navController.popBackStack() },
-                onPlayVideo = { filePath ->
-                    navController.navigate(VideoPlayerRoute(filePath = filePath))
-                }
-            )
-        }
-
-        composable<GreenScreenToolRoute> {
-            GreenScreenToolScreen(
-                onBack = { navController.popBackStack() },
-                onPlayVideo = { filePath ->
-                    navController.navigate(VideoPlayerRoute(filePath = filePath))
-                }
-            )
-        }
-
-        composable<CaptionToolRoute> {
-            CaptionToolScreen(
-                onBack = { navController.popBackStack() },
-                onPlayVideo = { filePath ->
-                    navController.navigate(VideoPlayerRoute(filePath = filePath))
-                }
-            )
-        }
-
-        composable<CutoutToolRoute> {
-            CutoutToolScreen(
-                onBack = { navController.popBackStack() },
-                onPlayVideo = { filePath ->
-                    navController.navigate(VideoPlayerRoute(filePath = filePath))
-                }
             )
         }
     }
