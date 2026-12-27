@@ -111,6 +111,7 @@ object VideoCropProcessor {
         mainVolume: Float = 1f,
         pipOverlays: List<PipExportSpec> = emptyList(),
         greenScreenConfig: GreenScreenConfig? = null,
+        destinationFile: File? = null,
         onProgress: (Float, String) -> Unit
     ): CropExportState = withContext(Dispatchers.IO) {
         var outFile: File? = null
@@ -211,7 +212,9 @@ object VideoCropProcessor {
                         targetContainer
                     )
                 }
-                val passthroughFile = CropExportsRepository(context).createVideoExportFile(targetContainer.extension)
+                val passthroughFile = destinationFile?.apply {
+                    parentFile?.mkdirs()
+                } ?: CropExportsRepository(context).createVideoExportFile(targetContainer.extension)
                 outFile = passthroughFile
                 val passthroughResult = runLosslessRemux(
                     context = context,
@@ -229,7 +232,9 @@ object VideoCropProcessor {
                 if (passthroughResult != null) {
                     return@withContext passthroughResult
                 }
-                runCatching { passthroughFile.delete() }
+                if (destinationFile == null) {
+                    runCatching { passthroughFile.delete() }
+                }
                 outFile = null
             }
 
@@ -503,7 +508,9 @@ object VideoCropProcessor {
                 )
             }
 
-            outFile = CropExportsRepository(context).createVideoExportFile(finalContainer.extension)
+            outFile = destinationFile?.apply {
+                parentFile?.mkdirs()
+            } ?: CropExportsRepository(context).createVideoExportFile(finalContainer.extension)
             muxer = MediaMuxer(outFile.absolutePath, finalContainer.muxerOutputFormat)
 
             val isExactUnscaledCrop = abs(activeEncoderSpec.width - expectedCropW) <= 1 &&

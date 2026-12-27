@@ -1,10 +1,14 @@
 package com.example.framescope.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.framescope.FrameScopeApplication
@@ -19,6 +23,8 @@ import com.example.framescope.ui.crop.CaptionToolScreen
 import com.example.framescope.ui.crop.CropToolScreen
 import com.example.framescope.ui.crop.CutoutToolScreen
 import com.example.framescope.ui.crop.GreenScreenToolScreen
+import com.example.framescope.ui.crop.PostRecordingCropScreen
+import com.example.framescope.ui.crop.PostRecordingCropViewModel
 import com.example.framescope.ui.welcome.WelcomeScreen
 import kotlinx.serialization.Serializable
 
@@ -36,6 +42,13 @@ data object RecordedVideosRoute
 
 @Serializable
 data class VideoPlayerRoute(val filePath: String)
+
+@Serializable
+data class PostRecordingCropRoute(
+    val sessionId: String,
+    val recordingUri: String,
+    val filePath: String
+)
 
 @Serializable
 data object CropToolRoute
@@ -60,12 +73,48 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
         )
     )
 
+    val pendingCropRequest by RecordingSessionManager.pendingCropRequest.collectAsStateWithLifecycle()
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+
     val startRoute: Any = remember {
+        val initialCrop = RecordingSessionManager.pendingCropRequest.value
         val isRecordingActive = RecordingSessionManager.state.value !is RecordingSessionState.Idle
-        if (application.hasCompletedWelcomeInProcess || isRecordingActive) {
-            HomeRoute
-        } else {
-            WelcomeRoute
+        when {
+            initialCrop != null -> {
+                application.hasCompletedWelcomeInProcess = true
+                PostRecordingCropRoute(
+                    sessionId = initialCrop.sessionId,
+                    recordingUri = initialCrop.recordingUri,
+                    filePath = initialCrop.filePath
+                )
+            }
+            application.hasCompletedWelcomeInProcess || isRecordingActive -> HomeRoute
+            else -> WelcomeRoute
+        }
+    }
+
+    LaunchedEffect(pendingCropRequest, currentBackStackEntry) {
+        val req = pendingCropRequest ?: return@LaunchedEffect
+        if (RecordingSessionManager.isCropSessionCompleted(req.sessionId)) return@LaunchedEffect
+        val activeSessionId = currentBackStackEntry
+            ?.takeIf {
+                it.destination.route?.contains(PostRecordingCropRoute::class.simpleName.orEmpty()) == true
+            }
+            ?.let { entry ->
+                runCatching { entry.toRoute<PostRecordingCropRoute>().sessionId }.getOrNull()
+            }
+        if (activeSessionId == req.sessionId) return@LaunchedEffect
+
+        application.hasCompletedWelcomeInProcess = true
+        navController.navigate(
+            PostRecordingCropRoute(
+                sessionId = req.sessionId,
+                recordingUri = req.recordingUri,
+                filePath = req.filePath
+            )
+        ) {
+            popUpTo(0) { inclusive = true }
+            launchSingleTop = true
         }
     }
 
@@ -94,6 +143,34 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
                 onOpenGreenScreenTool = { navController.navigate(GreenScreenToolRoute) },
                 onOpenCaptionTool = { navController.navigate(CaptionToolRoute) },
                 onOpenCutoutTool = { navController.navigate(CutoutToolRoute) }
+            )
+        }
+
+        composable<PostRecordingCropRoute> { backStackEntry ->
+            val route = backStackEntry.toRoute<PostRecordingCropRoute>()
+            val cropViewModel: PostRecordingCropViewModel = viewModel(
+                key = "post_recording_crop_${route.sessionId}",
+                factory = PostRecordingCropViewModel.Factory(
+                    appContext = application.applicationContext,
+                    recordingsRepository = application.recordingsRepository,
+                    sessionId = route.sessionId,
+                    recordingUriString = route.recordingUri,
+                    originalFilePath = route.filePath
+                )
+            )
+            PostRecordingCropScreen(
+                viewModel = cropViewModel,
+                onSaved = {
+                    application.hasCompletedWelcomeInProcess = true
+                    homeViewModel.refreshRecordings()
+                    navController.navigate(HomeRoute) {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                    navController.navigate(RecordedVideosRoute) {
+                        launchSingleTop = true
+                    }
+                }
             )
         }
 

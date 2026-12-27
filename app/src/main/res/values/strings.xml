@@ -60,4 +60,12 @@
     <string name="export_notification_title">Exporting Media</string>
     <string name="export_notification_cancel">Cancel</string>
     <string name="export_notification_complete_title">Export Complete</string>
+    <string name="crop_ready_channel_name">Recording Ready</string>
+    <string name="crop_ready_notification_title">Recording ready to crop</string>
+    <string name="crop_ready_notification_text">Tap to open Crop Editor and save your recording</string>
+    <string name="post_recording_crop_title">Crop Recording</string>
+    <string name="action_save">Save</string>
+    <string name="post_recording_crop_saving">Saving…</string>
+    <string name="post_recording_crop_loading">Loading recording…</string>
+    <string name="post_recording_crop_error_hint">Your original recording is preserved. Adjust if needed and tap Save to retry.</string>
 </resources>

@@ -105,6 +105,7 @@ import com.example.framescope.ui.theme.FrameScopeColors
 import com.example.framescope.ui.theme.OutfitFontFamily
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.UUID
 
 @Suppress("UNUSED_PARAMETER")
 @Composable
@@ -151,8 +152,10 @@ fun HomeScreen(
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             val outputPath = viewModel.createOutputFilePath()
+            val sessionId = UUID.randomUUID().toString()
             val startIntent = Intent(context, EncodingForegroundService::class.java).apply {
                 action = EncodingForegroundService.ACTION_START
+                putExtra(EncodingForegroundService.EXTRA_SESSION_ID, sessionId)
                 putExtra(EncodingForegroundService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(EncodingForegroundService.EXTRA_RESULT_DATA, result.data)
                 putExtra(EncodingForegroundService.EXTRA_TAB, settings.videoCodec.name)
@@ -214,8 +217,11 @@ fun HomeScreen(
 
     fun onRecordButtonClicked() {
         if (isRecording) {
+            val activeSessionId = (sessionState as? RecordingSessionState.Recording)?.sessionId
+                ?.takeIf { it.isNotBlank() }
             val stopIntent = Intent(context, EncodingForegroundService::class.java).apply {
                 action = EncodingForegroundService.ACTION_STOP
+                activeSessionId?.let { putExtra(EncodingForegroundService.EXTRA_SESSION_ID, it) }
             }
             runCatching {
                 context.startService(stopIntent)

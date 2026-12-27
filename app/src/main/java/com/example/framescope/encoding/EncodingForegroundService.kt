@@ -1,11 +1,13 @@
 package com.example.framescope.encoding
 
 import android.Manifest
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -14,16 +16,18 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import com.example.framescope.MainActivity
 import com.example.framescope.R
 import com.example.framescope.data.AudioSourceMode
-import com.example.framescope.data.RecordingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +38,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,6 +51,7 @@ class EncodingForegroundService : Service() {
         const val ACTION_PAUSE = "com.example.framescope.encoding.PAUSE"
         const val ACTION_RESUME = "com.example.framescope.encoding.RESUME"
         const val ACTION_TOGGLE_PAUSE = "com.example.framescope.encoding.TOGGLE_PAUSE"
+        const val ACTION_OPEN_POST_RECORDING_CROP = "com.example.framescope.encoding.OPEN_POST_RECORDING_CROP"
         const val EXTRA_RESULT_CODE = "projection_result_code"
         const val EXTRA_RESULT_DATA = "projection_result_data"
         const val EXTRA_TAB = "encoding_tab"
@@ -60,9 +66,19 @@ class EncodingForegroundService : Service() {
         const val EXTRA_SHOW_BORDER = "show_border"
         const val EXTRA_IS_REGION = "is_region"
         const val EXTRA_FRAME_RATE = "frame_rate"
+        const val EXTRA_SESSION_ID = "recording_session_id"
+        const val EXTRA_RECORDING_URI = "recording_uri"
+        const val EXTRA_RECORDING_PATH = "recording_file_path"
 
         private const val CHANNEL_ID = "framescope_encoding"
         private const val NOTIFICATION_ID = 4101
+        private const val CROP_READY_CHANNEL_ID = "framescope_crop_ready"
+        private const val CROP_READY_NOTIFICATION_ID = 4102
+
+        fun cancelCropReadyNotification(context: Context) {
+            val nm = context.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            runCatching { nm.cancel(CROP_READY_NOTIFICATION_ID) }
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -82,6 +98,8 @@ class EncodingForegroundService : Service() {
     private var audioCapture: NativeAudioCapture? = null
     private var displayCapture: NativeDisplayCapture? = null
     private var currentOutputPath: String? = null
+    @Volatile
+    private var currentSessionId: String? = null
 
     @Volatile
     private var isPaused = false
@@ -102,7 +120,14 @@ class EncodingForegroundService : Service() {
             ACTION_PAUSE -> setPausedState(true)
             ACTION_RESUME -> setPausedState(false)
             ACTION_TOGGLE_PAUSE -> setPausedState(!isPaused)
-            ACTION_STOP -> stopRecording(fatalError = null)
+            ACTION_STOP -> {
+                val requestedSessionId = intent.getStringExtra(EXTRA_SESSION_ID)
+                val activeId = currentSessionId
+                if (requestedSessionId != null && activeId != null && requestedSessionId != activeId) {
+                    return START_NOT_STICKY
+                }
+                stopRecording(fatalError = null)
+            }
         }
         return START_NOT_STICKY
     }
@@ -128,7 +153,8 @@ class EncodingForegroundService : Service() {
                 summaryText = activeSummary,
                 showRegionBorder = activeShowBorder,
                 isRegionMode = activeIsRegion,
-                isPaused = pause
+                isPaused = pause,
+                sessionId = currentSessionId.orEmpty()
             )
         )
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -148,8 +174,14 @@ class EncodingForegroundService : Service() {
         tearingDown.set(false)
         isPaused = false
         elapsedSeconds = 0L
+        val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString()
+        currentSessionId = sessionId
+        RecordingSessionManager.registerActiveSession(sessionId)
         teardownLatch = CountDownLatch(1)
         createNotificationChannel()
+        cancelCropReadyNotification(applicationContext)
         val notification = createNotification("00:00:00", paused = false)
 
         val audioSource = intent.getStringExtra(EXTRA_AUDIO_SOURCE)?.let { raw ->
@@ -314,7 +346,8 @@ class EncodingForegroundService : Service() {
                     summaryText = summary,
                     showRegionBorder = showBorder,
                     isRegionMode = isRegion,
-                    isPaused = false
+                    isPaused = false,
+                    sessionId = sessionId
                 )
             )
 
@@ -345,7 +378,8 @@ class EncodingForegroundService : Service() {
                                 summaryText = summary,
                                 showRegionBorder = showBorder,
                                 isRegionMode = isRegion,
-                                isPaused = false
+                                isPaused = false,
+                                sessionId = sessionId
                             )
                         )
                         runCatching {
@@ -430,15 +464,20 @@ class EncodingForegroundService : Service() {
         timerJob = null
 
         val completedPath = currentOutputPath
+        val completedSessionId = currentSessionId ?: UUID.randomUUID().toString()
 
         serviceScope.launch(Dispatchers.IO) {
-            performTeardown(fatalError, completedPath)
+            performTeardown(fatalError, completedPath, completedSessionId)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
-    private suspend fun performTeardown(fatalError: String?, completedPath: String?) {
+    private suspend fun performTeardown(
+        fatalError: String?,
+        completedPath: String?,
+        completedSessionId: String
+    ) {
         try {
             var hasSamples = false
             synchronized(teardownLock) {
@@ -472,14 +511,24 @@ class EncodingForegroundService : Service() {
             if (fatalError == null && completedPath != null) {
                 val outFile = File(completedPath)
                 if (outFile.exists() && outFile.length() > 0L && hasSamples) {
-                    runCatching {
-                        RecordingsRepository(applicationContext).exportToMediaStore(completedPath)
+                    val recordingUri = resolveShareableUri(outFile)
+                    val queued = RecordingSessionManager.requestPostRecordingCrop(
+                        sessionId = completedSessionId,
+                        recordingUri = recordingUri.toString(),
+                        filePath = completedPath
+                    )
+                    RecordingSessionManager.updateState(RecordingSessionState.Idle)
+                    if (queued) {
+                        launchPostRecordingCropEditor(
+                            sessionId = completedSessionId,
+                            recordingUri = recordingUri,
+                            filePath = completedPath
+                        )
                     }
-                    RecordingSessionManager.markCompleted(completedPath)
                 } else {
                     runCatching { outFile.delete() }
+                    RecordingSessionManager.updateState(RecordingSessionState.Idle)
                 }
-                RecordingSessionManager.updateState(RecordingSessionState.Idle)
             } else if (fatalError != null) {
                 completedPath?.let { path ->
                     runCatching { File(path).delete() }
@@ -489,9 +538,114 @@ class EncodingForegroundService : Service() {
                 RecordingSessionManager.updateState(RecordingSessionState.Idle)
             }
         } finally {
+            RecordingSessionManager.clearActiveSession(completedSessionId)
+            currentSessionId = null
             currentOutputPath = null
             sessionActive.set(false)
             teardownLatch?.countDown()
+        }
+    }
+
+    private fun resolveShareableUri(file: File): Uri {
+        return runCatching {
+            FileProvider.getUriForFile(
+                applicationContext,
+                "${packageName}.fileprovider",
+                file
+            )
+        }.getOrElse {
+            Uri.fromFile(file)
+        }
+    }
+
+    private fun launchPostRecordingCropEditor(
+        sessionId: String,
+        recordingUri: Uri,
+        filePath: String
+    ) {
+        // When the Activity is already visible in the foreground, FrameScopeNavHost
+        // observes RecordingSessionManager.pendingCropRequest and navigates directly
+        // without flashing a notification or re-delivering an Activity intent.
+        if (RecordingSessionManager.isAppInForeground) {
+            return
+        }
+
+        val launchIntent = Intent(applicationContext, MainActivity::class.java).apply {
+            action = ACTION_OPEN_POST_RECORDING_CROP
+            setDataAndType(recordingUri, "video/mp4")
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+            putExtra(EXTRA_SESSION_ID, sessionId)
+            putExtra(EXTRA_RECORDING_URI, recordingUri.toString())
+            putExtra(EXTRA_RECORDING_PATH, filePath)
+        }
+
+        val creatorOptions = if (Build.VERSION.SDK_INT >= 35) {
+            ActivityOptions.makeBasic().apply {
+                pendingIntentCreatorBackgroundActivityStartMode =
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+            }.toBundle()
+        } else {
+            null
+        }
+
+        val requestCode = (sessionId.hashCode() and 0x7FFFFFFF).coerceAtLeast(100)
+        val pendingIntent = PendingIntent.getActivity(
+            applicationContext,
+            requestCode,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            creatorOptions
+        )
+
+        // Post the one-tap fallback notification before attempting background Activity launch.
+        // MainActivity / PostRecordingCropScreen cancels it immediately once the Crop Editor opens.
+        postCropReadyFallbackNotification(pendingIntent)
+
+        // Attempt direct background Activity launch with explicit Android 14–17 BAL opt-in.
+        runCatching {
+            val senderOptions = if (Build.VERSION.SDK_INT >= 34) {
+                ActivityOptions.makeBasic().apply {
+                    pendingIntentBackgroundActivityStartMode =
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                }.toBundle()
+            } else {
+                null
+            }
+            if (senderOptions != null) {
+                pendingIntent.send(applicationContext, 0, null, null, null, null, senderOptions)
+            } else {
+                pendingIntent.send()
+            }
+        }.onFailure {
+            runCatching { startActivity(launchIntent) }
+        }
+    }
+
+    private fun postCropReadyFallbackNotification(contentPendingIntent: PendingIntent) {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CROP_READY_CHANNEL_ID,
+            getString(R.string.crop_ready_channel_name),
+            NotificationManager.IMPORTANCE_HIGH
+        )
+        manager.createNotificationChannel(channel)
+
+        val notification = Notification.Builder(applicationContext, CROP_READY_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_crop)
+            .setContentTitle(getString(R.string.crop_ready_notification_title))
+            .setContentText(getString(R.string.crop_ready_notification_text))
+            .setContentIntent(contentPendingIntent)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .build()
+
+        runCatching {
+            manager.notify(CROP_READY_NOTIFICATION_ID, notification)
         }
     }
 
@@ -542,10 +696,12 @@ class EncodingForegroundService : Service() {
 
         val stopIntent = Intent(this, EncodingForegroundService::class.java).apply {
             action = ACTION_STOP
+            currentSessionId?.let { putExtra(EXTRA_SESSION_ID, it) }
         }
+        val stopRequestCode = currentSessionId?.let { (it.hashCode() and 0x7FFFFFFF).coerceAtLeast(1) } ?: 1
         val stopPending = PendingIntent.getService(
             this,
-            1,
+            stopRequestCode,
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

@@ -138,6 +138,7 @@ fun CropWorkspaceCanvas(
     onSelectTrack: (String) -> Unit = {},
     onPipBoxChanged: (Float, Float, Float) -> Unit = { _, _, _ -> },
     showSolidGreenBackground: Boolean = false,
+    showEdgeHandles: Boolean = false,
     overlayContent: (@Composable () -> Unit)? = null
 ) {
     val density = LocalDensity.current
@@ -769,9 +770,13 @@ fun CropWorkspaceCanvas(
                             )
 
                             if (isMainSelected) {
-                                val armLen = minOf(12.dp.toPx(), cWidth * 0.22f, cHeight * 0.22f)
+                                val armLen = if (showEdgeHandles) {
+                                    minOf(20.dp.toPx(), cWidth * 0.25f, cHeight * 0.25f)
+                                } else {
+                                    minOf(12.dp.toPx(), cWidth * 0.22f, cHeight * 0.22f)
+                                }
                                 val cornerStroke = Stroke(
-                                    width = 2.dp.toPx(),
+                                    width = if (showEdgeHandles) 3.2.dp.toPx() else 2.dp.toPx(),
                                     cap = StrokeCap.Square,
                                     join = StrokeJoin.Miter
                                 )
@@ -795,6 +800,41 @@ fun CropWorkspaceCanvas(
                                     color = cornerColor,
                                     style = cornerStroke
                                 )
+
+                                if (showEdgeHandles) {
+                                    val edgeHalfLen = minOf(12.dp.toPx(), cWidth * 0.16f, cHeight * 0.16f)
+                                    val edgeStrokeWidth = 3.2.dp.toPx()
+                                    val midX = (cLeft + cRight) * 0.5f
+                                    val midY = (cTop + cBottom) * 0.5f
+                                    drawLine(
+                                        color = cornerColor,
+                                        start = Offset(midX - edgeHalfLen, cTop),
+                                        end = Offset(midX + edgeHalfLen, cTop),
+                                        strokeWidth = edgeStrokeWidth,
+                                        cap = StrokeCap.Round
+                                    )
+                                    drawLine(
+                                        color = cornerColor,
+                                        start = Offset(midX - edgeHalfLen, cBottom),
+                                        end = Offset(midX + edgeHalfLen, cBottom),
+                                        strokeWidth = edgeStrokeWidth,
+                                        cap = StrokeCap.Round
+                                    )
+                                    drawLine(
+                                        color = cornerColor,
+                                        start = Offset(cLeft, midY - edgeHalfLen),
+                                        end = Offset(cLeft, midY + edgeHalfLen),
+                                        strokeWidth = edgeStrokeWidth,
+                                        cap = StrokeCap.Round
+                                    )
+                                    drawLine(
+                                        color = cornerColor,
+                                        start = Offset(cRight, midY - edgeHalfLen),
+                                        end = Offset(cRight, midY + edgeHalfLen),
+                                        strokeWidth = edgeStrokeWidth,
+                                        cap = StrokeCap.Round
+                                    )
+                                }
                             }
                         }
                     }
