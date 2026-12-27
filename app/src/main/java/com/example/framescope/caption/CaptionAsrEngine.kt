@@ -74,6 +74,7 @@ class CaptionAsrEngine(private val context: Context) {
     suspend fun recognizeVideoSpeech(
         sourceUri: Uri,
         modelInfo: WhisperModelInfo?,
+        targetLanguage: CaptionTargetLanguage = CaptionTargetLanguage.ENGLISH,
         onProgress: (CaptionAsrProgress.Running) -> Unit
     ): CaptionAsrProgress {
         var extracted: ExtractedSpeechAudio? = null
@@ -125,13 +126,19 @@ class CaptionAsrEngine(private val context: Context) {
                 if (!coroutineContext.isActive) return CaptionAsrProgress.Cancelled()
 
                 val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-                onProgress(CaptionAsrProgress.Running(0.72f, "Transcribing offline with Whisper (${modelInfo.modelTier})…"))
+                val whisperLangCode = if (modelInfo.englishOnly) "en" else "auto"
+                onProgress(
+                    CaptionAsrProgress.Running(
+                        0.72f,
+                        "Transcribing offline with Whisper (${modelInfo.modelTier} • ${targetLanguage.label})…"
+                    )
+                )
 
                 val result = Whisper.transcribe(
                     model = whisperModel,
                     audioPath = outWav.absolutePath,
                     config = WhisperConfig(
-                        language = "en",
+                        language = whisperLangCode,
                         translate = false,
                         threads = threads,
                         printTimestamps = true
@@ -143,7 +150,7 @@ class CaptionAsrEngine(private val context: Context) {
                 val builtSegments = mutableListOf<CaptionSegment>()
                 if (result.segments.isNotEmpty()) {
                     for (seg in result.segments) {
-                        val cleanText = cleanWhisperText(seg.text)
+                        val cleanText = cleanAndScriptText(seg.text, targetLanguage)
                         if (cleanText.isEmpty()) continue
                         val sMs = seg.startMs.coerceIn(0L, extracted.durationMs)
                         val eMs = seg.endMs.coerceIn(sMs + 180L, extracted.durationMs.coerceAtLeast(sMs + 180L))
@@ -161,12 +168,12 @@ class CaptionAsrEngine(private val context: Context) {
                                 endMs = eMs,
                                 words = words,
                                 isVisible = true,
-                                detectedLanguage = "en"
+                                detectedLanguage = targetLanguage.whisperCode
                             )
                         }
                     }
                 } else {
-                    val cleanAll = cleanWhisperText(result.text)
+                    val cleanAll = cleanAndScriptText(result.text, targetLanguage)
                     if (cleanAll.isNotEmpty()) {
                         val eMs = extracted.durationMs.coerceAtLeast(400L)
                         builtSegments += CaptionSegment(
@@ -181,7 +188,7 @@ class CaptionAsrEngine(private val context: Context) {
                                 rawCueSourceText = result.text
                             ),
                             isVisible = true,
-                            detectedLanguage = "en"
+                            detectedLanguage = targetLanguage.whisperCode
                         )
                     }
                 }
@@ -197,9 +204,9 @@ class CaptionAsrEngine(private val context: Context) {
                 onProgress(CaptionAsrProgress.Running(1f, "Generated ${builtSegments.size} caption segment(s)."))
                 return CaptionAsrProgress.Completed(
                     segments = builtSegments.sortedBy { it.startMs },
-                    detectedLanguage = "en",
+                    detectedLanguage = targetLanguage.whisperCode,
                     engineName = modelInfo.displayName,
-                    note = "Offline whisper.cpp (${modelInfo.modelTier} ${modelInfo.quantization}) • ${String.format(Locale.US, "%.1f", secs)}s"
+                    note = "Offline whisper.cpp (${modelInfo.modelTier} ${modelInfo.quantization} • ${targetLanguage.label}) • ${String.format(Locale.US, "%.1f", secs)}s"
                 )
             }
 
@@ -230,7 +237,11 @@ class CaptionAsrEngine(private val context: Context) {
                 )
             }
 
-            val selectedLocale = resolveBestEnglishLocale()
+            val selectedLocale = when (targetLanguage) {
+                CaptionTargetLanguage.ENGLISH -> resolveBestEnglishLocale()
+                CaptionTargetLanguage.HINDI -> "hi-IN"
+                CaptionTargetLanguage.BENGALI -> "bn-IN"
+            }
             var chosenSegments: List<RawSegment> = emptyList()
             var usedBackendLabel: String? = null
             var lastErrorCode: Int? = null
@@ -305,7 +316,8 @@ class CaptionAsrEngine(private val context: Context) {
             val finalSegments = alignSegmentsToTimeline(
                 rawSegments = chosenSegments,
                 speechIntervalsMs = extracted.speechIntervalsMs,
-                totalDurationMs = extracted.durationMs
+                totalDurationMs = extracted.durationMs,
+                targetLanguage = targetLanguage
             )
 
             if (finalSegments.isEmpty()) {
@@ -319,9 +331,9 @@ class CaptionAsrEngine(private val context: Context) {
             val label = usedBackendLabel ?: "Android SpeechRecognizer"
             CaptionAsrProgress.Completed(
                 segments = finalSegments,
-                detectedLanguage = "en",
+                detectedLanguage = targetLanguage.whisperCode,
                 engineName = label,
-                note = "Generated via $label • No symbols"
+                note = "Generated via $label (${targetLanguage.label})"
             )
         } catch (_: CancellationException) {
             CaptionAsrProgress.Cancelled()
@@ -353,7 +365,17 @@ class CaptionAsrEngine(private val context: Context) {
 
     private fun cleanWhisperText(raw: String): String {
         val noTags = raw.replace(nonSpeechTagRegex, " ")
-        return CaptionTextTransformer.stripSpeechSymbols(noTags, keepCombiningMarks = false)
+        return CaptionTextTransformer.stripSpeechSymbols(noTags, keepCombiningMarks = true)
+    }
+
+    private fun cleanAndScriptText(raw: String, targetLanguage: CaptionTargetLanguage): String {
+        val cleaned = cleanWhisperText(raw)
+        if (cleaned.isEmpty()) return ""
+        val converted = CaptionScriptConverter.enforceTargetScript(cleaned, targetLanguage)
+        return CaptionTextTransformer.stripSpeechSymbols(
+            converted,
+            keepCombiningMarks = targetLanguage != CaptionTargetLanguage.ENGLISH
+        )
     }
 
     private suspend fun runSingleSegmentedSession(
@@ -587,15 +609,28 @@ class CaptionAsrEngine(private val context: Context) {
     private fun alignSegmentsToTimeline(
         rawSegments: List<RawSegment>,
         speechIntervalsMs: List<Pair<Long, Long>>,
-        totalDurationMs: Long
+        totalDurationMs: Long,
+        targetLanguage: CaptionTargetLanguage
     ): List<CaptionSegment> {
         val safeTotal = totalDurationMs.coerceAtLeast(500L)
 
-        val hasEngineTimestamps = rawSegments.all { seg ->
+        fun applyScript(seg: RawSegment): RawSegment {
+            val mappedText = cleanAndScriptText(seg.text, targetLanguage)
+            val mappedWords = seg.words.mapNotNull { w ->
+                val wt = cleanAndScriptText(w.text, targetLanguage)
+                if (wt.isBlank()) null else w.copy(text = wt)
+            }
+            return RawSegment(text = mappedText, words = mappedWords)
+        }
+
+        val scripted = rawSegments.map(::applyScript).filter { it.text.isNotBlank() }
+        if (scripted.isEmpty()) return emptyList()
+
+        val hasEngineTimestamps = scripted.all { seg ->
             seg.words.isNotEmpty() && seg.words.first().startMs >= 0L && seg.words.last().endMs <= safeTotal + 2_000L
         }
         if (hasEngineTimestamps) {
-            return rawSegments.mapNotNull { seg ->
+            return scripted.map { seg ->
                 val startMs = seg.words.first().startMs.coerceIn(0L, safeTotal)
                 val endMs = seg.words.last().endMs.coerceIn(startMs + 120L, safeTotal)
                 CaptionSegment(
@@ -604,13 +639,13 @@ class CaptionAsrEngine(private val context: Context) {
                     endMs = endMs,
                     words = seg.words,
                     isVisible = true,
-                    detectedLanguage = "en"
+                    detectedLanguage = targetLanguage.whisperCode
                 )
             }.sortedBy { it.startMs }
         }
 
-        if (speechIntervalsMs.size == rawSegments.size) {
-            return rawSegments.mapIndexed { idx, seg ->
+        if (speechIntervalsMs.size == scripted.size) {
+            return scripted.mapIndexed { idx, seg ->
                 val (sMs, eMs) = speechIntervalsMs[idx]
                 val safeEnd = eMs.coerceAtLeast(sMs + 200L)
                 CaptionSegment(
@@ -619,21 +654,21 @@ class CaptionAsrEngine(private val context: Context) {
                     endMs = safeEnd,
                     words = CaptionWordTimingBuilder.distributeWords(seg.text, sMs, safeEnd, stripSymbols = true),
                     isVisible = true,
-                    detectedLanguage = "en"
+                    detectedLanguage = targetLanguage.whisperCode
                 )
             }
         }
 
         val spanStart = speechIntervalsMs.firstOrNull()?.first ?: 0L
         val spanEnd = (speechIntervalsMs.lastOrNull()?.second ?: safeTotal)
-            .coerceAtLeast(spanStart + rawSegments.size * 300L)
+            .coerceAtLeast(spanStart + scripted.size * 300L)
         val totalSpan = (spanEnd - spanStart).coerceAtLeast(300L)
-        val weights = rawSegments.map { it.text.split(Regex("\\s+")).size.coerceAtLeast(1).toFloat() }
+        val weights = scripted.map { it.text.split(Regex("\\s+")).size.coerceAtLeast(1).toFloat() }
         val totalWeight = weights.sum().coerceAtLeast(1f)
 
         var cursor = spanStart
-        return rawSegments.mapIndexed { idx, seg ->
-            val dur = if (idx == rawSegments.lastIndex) {
+        return scripted.mapIndexed { idx, seg ->
+            val dur = if (idx == scripted.lastIndex) {
                 (spanEnd - cursor).coerceAtLeast(250L)
             } else {
                 ((weights[idx] / totalWeight) * totalSpan).toLong().coerceAtLeast(250L)
@@ -647,7 +682,7 @@ class CaptionAsrEngine(private val context: Context) {
                 endMs = endMs,
                 words = CaptionWordTimingBuilder.distributeWords(seg.text, startMs, endMs, stripSymbols = true),
                 isVisible = true,
-                detectedLanguage = "en"
+                detectedLanguage = targetLanguage.whisperCode
             )
         }
     }

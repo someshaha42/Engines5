@@ -341,20 +341,27 @@ class WhisperModelManager(private val context: Context) {
         }
 
         val lowerName = fileName.lowercase(Locale.US)
-        val isEnglishOnly = nVocab == 51864 || lowerName.contains(".en")
+        // Determine English-only vs Multilingual strictly from GGML header vocab size
+        // (51864 = English-only, 51865+ = Multilingual such as ggml-small-q8_0.bin) — never require a filename.
+        val isEnglishOnly = if (nVocab > 0) nVocab == 51864 else false
         val tier = when {
-            nAudioLayer >= 32 || lowerName.contains("large") -> "Large"
-            nAudioLayer >= 24 || lowerName.contains("medium") -> "Medium"
-            nAudioLayer >= 12 || lowerName.contains("small") -> "Small"
-            nAudioLayer >= 6 || lowerName.contains("base") -> "Base"
-            nAudioLayer >= 4 || lowerName.contains("tiny") -> "Tiny"
+            nAudioLayer >= 32 -> "Large"
+            nAudioLayer >= 24 -> "Medium"
+            nAudioLayer >= 12 -> "Small"
+            nAudioLayer >= 6 -> "Base"
+            nAudioLayer >= 4 -> "Tiny"
+            lowerName.contains("large") -> "Large"
+            lowerName.contains("medium") -> "Medium"
+            lowerName.contains("small") -> "Small"
+            lowerName.contains("base") -> "Base"
+            lowerName.contains("tiny") -> "Tiny"
             else -> "GGML"
         }
         val quantLabel = mapQuantizationLabel(ftype, lowerName)
         val displayName = buildString {
             append("Whisper ")
             append(tier)
-            if (isEnglishOnly) append(" (English)")
+            append(if (isEnglishOnly) " (English)" else " (Multilingual)")
             if (quantLabel.isNotBlank()) append(" • ").append(quantLabel)
         }
 

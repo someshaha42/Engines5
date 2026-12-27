@@ -3,6 +3,18 @@ package com.example.framescope.caption
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
+@Serializable
+enum class CaptionTargetLanguage(
+    val label: String,
+    val whisperCode: String,
+    val bcp47Tag: String,
+    val nativeLabel: String
+) {
+    ENGLISH("English", "en", "en-US", "English"),
+    HINDI("Hindi", "hi", "hi-IN", "हिन्दी"),
+    BENGALI("Bengali", "bn", "bn-IN", "বাংলা")
+}
+
 enum class CaptionAnimationStyle(
     val label: String,
     val description: String,
@@ -152,7 +164,8 @@ data class CaptionConfig(
     val selectedFontId: String? = null,
     val selectedEmojiFontId: String? = null,
     val casualDisplayColorArgb: Int = 0xFFC81E61.toInt(),
-    val scrawlColorArgb: Int = 0xFFFFD400.toInt()
+    val scrawlColorArgb: Int = 0xFFFFD400.toInt(),
+    val targetLanguage: CaptionTargetLanguage = CaptionTargetLanguage.ENGLISH
 ) {
     fun activeAnimationAccentColorArgb(): Int = when (animationStyle) {
         CaptionAnimationStyle.CASUAL_DISPLAY -> casualDisplayColorArgb

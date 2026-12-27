@@ -1137,6 +1137,16 @@ fun CaptionToolScreen(
                                     }
                                 )
 
+                                // Language selector floating vertical tab (English default, Hindi, Bengali)
+                                CaptionLanguageTabCard(
+                                    selectedLanguage = captionState.config.targetLanguage,
+                                    onSelectLanguage = { lang ->
+                                        isPositionExpanded = false
+                                        captionViewModel.selectTargetLanguage(lang)
+                                    },
+                                    onOpenMenu = { isPositionExpanded = false }
+                                )
+
                                 // 3. Choose Mode — directly ABOVE Generate Speech
                                 CaptionChooseModeCard(
                                     selectedMode = captionState.config.generationMode,

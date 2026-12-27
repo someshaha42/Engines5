@@ -22,7 +22,9 @@ import com.example.framescope.caption.CaptionGenerationMode
 import com.example.framescope.caption.CaptionGreenScreenExporter
 import com.example.framescope.caption.CaptionProjectData
 import com.example.framescope.caption.CaptionProjectRepository
+import com.example.framescope.caption.CaptionScriptConverter
 import com.example.framescope.caption.CaptionSegment
+import com.example.framescope.caption.CaptionTargetLanguage
 import com.example.framescope.caption.CaptionTextOutputMode
 import com.example.framescope.caption.CaptionTransform
 import com.example.framescope.caption.CaptionVisibleRows
@@ -699,6 +701,7 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
             val result = asrEngine.recognizeVideoSpeech(
                 sourceUri = media.uri,
                 modelInfo = state.modelSnapshot.selectedModel,
+                targetLanguage = state.config.targetLanguage,
                 onProgress = { running ->
                     _uiState.update {
                         it.copy(
@@ -913,6 +916,50 @@ class CaptionToolViewModel(private val appContext: Context) : ViewModel() {
         updateStyleAndRefit(snapToMaxZoom = false, emitAutoCrop = true) {
             it.copy(wordStyle = style)
         }
+    }
+
+    fun selectTargetLanguage(language: CaptionTargetLanguage) {
+        val current = _uiState.value
+        if (current.config.targetLanguage == language) return
+        pushUndoSnapshot()
+        val updatedConfig = current.config.copy(targetLanguage = language)
+        val convertedSegments = if (current.segments.isNotEmpty()) {
+            current.segments.map { seg ->
+                val newText = CaptionScriptConverter.enforceTargetScript(seg.text, language)
+                val newWords = seg.words.map { w ->
+                    w.copy(text = CaptionScriptConverter.enforceTargetScript(w.text, language))
+                }
+                seg.copy(
+                    text = newText,
+                    words = newWords,
+                    detectedLanguage = language.whisperCode
+                )
+            }
+        } else {
+            current.segments
+        }
+        val autoFit = computeAutoFit(convertedSegments, updatedConfig, current.media)
+        val nextMaxScale = autoFit?.maxSafeScale ?: current.maxCaptionScale
+        val finalConfig = if (autoFit != null) {
+            updatedConfig.copy(
+                transform = updatedConfig.transform.copy(
+                    scale = updatedConfig.transform.scale.coerceIn(0.15f, autoFit.maxSafeScale)
+                )
+            )
+        } else {
+            updatedConfig
+        }
+        _uiState.update { state ->
+            state.copy(
+                config = finalConfig,
+                segments = convertedSegments,
+                detectedLanguage = language.whisperCode,
+                maxCaptionScale = nextMaxScale,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        persistCurrentCaptionData()
     }
 
     /**

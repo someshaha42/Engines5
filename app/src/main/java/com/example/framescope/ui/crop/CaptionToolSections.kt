@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -40,14 +41,18 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +92,7 @@ import com.example.framescope.caption.CaptionConfig
 import com.example.framescope.caption.CaptionGenerationMode
 import com.example.framescope.caption.CaptionGroupingBuilder
 import com.example.framescope.caption.CaptionSegment
+import com.example.framescope.caption.CaptionTargetLanguage
 import com.example.framescope.caption.CaptionVisibleRows
 import com.example.framescope.caption.CaptionWordRef
 import com.example.framescope.caption.CaptionWordStyle
@@ -277,6 +283,147 @@ internal fun WhisperModelOptionsCard(
                             contentDescription = "Remove model",
                             tint = FrameScopeColors.SpecRedText,
                             modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Language Selector Tab Card — left label "Language", right-side clickable pill
+ * showing currently selected language (default: English).
+ * Tapping opens a floating vertical tab menu with:
+ *   1) English
+ *   2) Hindi
+ *   3) Bengali
+ */
+@Composable
+internal fun CaptionLanguageTabCard(
+    selectedLanguage: CaptionTargetLanguage,
+    onSelectLanguage: (CaptionTargetLanguage) -> Unit,
+    onOpenMenu: () -> Unit = {}
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    NeumorphicGlassCard(
+        cornerRadius = 18.dp,
+        elevation = 5.dp,
+        modifier = Modifier.testTag("caption_language_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Translate,
+                    contentDescription = null,
+                    tint = FrameScopeColors.SelectionBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Language",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = FrameScopeColors.TextPrimary
+                )
+            }
+
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = FrameScopeColors.SelectionBlueTint,
+                    border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            onOpenMenu()
+                            menuExpanded = true
+                        }
+                        .testTag("caption_language_tab_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = selectedLanguage.label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = FrameScopeColors.TextPrimary,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Choose language",
+                            tint = FrameScopeColors.SelectionBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier
+                        .background(FrameScopeColors.BackgroundSecondary)
+                        .border(1.dp, FrameScopeColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .testTag("caption_language_floating_menu")
+                ) {
+                    CaptionTargetLanguage.entries.forEach { lang ->
+                        val isSelected = lang == selectedLanguage
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = lang.label,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (isSelected) FrameScopeColors.SelectionBlue else FrameScopeColors.TextPrimary
+                                        )
+                                        if (lang != CaptionTargetLanguage.ENGLISH) {
+                                            Text(
+                                                text = lang.nativeLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = FrameScopeColors.TextMuted
+                                            )
+                                        }
+                                    }
+                                    if (isSelected) {
+                                        Spacer(Modifier.width(10.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = FrameScopeColors.SelectionBlue,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onSelectLanguage(lang)
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("caption_language_option_${lang.name.lowercase()}")
                         )
                     }
                 }
