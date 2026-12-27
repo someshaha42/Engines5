@@ -37,9 +37,16 @@ class NativeMuxer(outputPath: String) {
     private var paused = false
     private var pauseStartedUs = -1L
     private var totalPausedUs = 0L
+    private var videoBFramesEnabled = false
 
     private val pendingVideo = ArrayDeque<PendingSample>(MAX_PENDING_VIDEO)
     private val pendingAudio = ArrayDeque<PendingSample>(MAX_PENDING_AUDIO)
+
+    fun setVideoBFramesEnabled(enabled: Boolean) {
+        synchronized(lock) {
+            videoBFramesEnabled = enabled
+        }
+    }
 
     fun disableAudioTrack() {
         synchronized(lock) {
@@ -200,13 +207,18 @@ class NativeMuxer(outputPath: String) {
         }
         val adjustedPtsUs = (info.presentationTimeUs - sessionBasePtsUs - totalPausedUs).coerceAtLeast(0L)
         val safePtsUs = if (isVideo) {
-            val clamped = if (lastVideoPtsUs >= 0L && adjustedPtsUs <= lastVideoPtsUs) {
-                lastVideoPtsUs + 1L
-            } else {
+            if (videoBFramesEnabled) {
+                // Keep exact presentation timestamps so MediaMuxer writes accurate ctts offsets for B-frames.
                 adjustedPtsUs
+            } else {
+                val clamped = if (lastVideoPtsUs >= 0L && adjustedPtsUs <= lastVideoPtsUs) {
+                    lastVideoPtsUs + 1L
+                } else {
+                    adjustedPtsUs
+                }
+                lastVideoPtsUs = clamped
+                clamped
             }
-            lastVideoPtsUs = clamped
-            clamped
         } else {
             val clamped = if (lastAudioPtsUs >= 0L && adjustedPtsUs <= lastAudioPtsUs) {
                 lastAudioPtsUs + 1L

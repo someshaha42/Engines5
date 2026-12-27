@@ -22,7 +22,8 @@ object EncodingSpec {
     const val AUDIO_SAMPLE_RATE = 48_000
     const val AUDIO_CHANNEL_COUNT = 1
     const val AUDIO_BITRATE = 128_000
-    const val GOP_SECONDS = 2
+    const val GOP_SECONDS = 5
+    const val MAX_B_FRAMES = 2
 
     fun configureVideoFormat(
         format: MediaFormat,
@@ -31,7 +32,8 @@ object EncodingSpec {
         frameRate: Int,
         operatingRate: Int? = null,
         priority: Int? = 0,
-        includeColorMetadata: Boolean = true
+        includeColorMetadata: Boolean = true,
+        maxBFrames: Int = MAX_B_FRAMES
     ) {
         require(existingProjectVideoBitrate > 0) {
             "The existing project video bitrate must be supplied."
@@ -45,6 +47,9 @@ object EncodingSpec {
             MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
         )
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, GOP_SECONDS)
+        if (maxBFrames > 0) {
+            format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, maxBFrames)
+        }
         if (priority != null) {
             format.setInteger(MediaFormat.KEY_PRIORITY, priority)
         }

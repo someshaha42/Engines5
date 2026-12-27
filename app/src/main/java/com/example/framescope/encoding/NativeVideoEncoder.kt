@@ -36,7 +36,8 @@ class NativeVideoEncoder(
         val bitrateMode: Int?,
         val operatingRate: Int?,
         val priority: Int?,
-        val includeColorMetadata: Boolean
+        val includeColorMetadata: Boolean,
+        val maxBFrames: Int
     )
 
     private val stopped = AtomicBoolean(false)
@@ -149,14 +150,16 @@ class NativeVideoEncoder(
 
     private fun configureNativeCodec(mediaCodec: MediaCodec, handler: Handler) {
         val attempts = buildList {
-            if (resolvedSpec.operatingRate != null) {
-                add(ConfigAttempt(resolvedSpec.bitrateMode, resolvedSpec.operatingRate, 0, true))
-                add(ConfigAttempt(resolvedSpec.bitrateMode, resolvedSpec.operatingRate, 0, false))
-            }
-            add(ConfigAttempt(resolvedSpec.bitrateMode, null, 0, true))
-            add(ConfigAttempt(resolvedSpec.bitrateMode, null, null, false))
-            if (resolvedSpec.bitrateMode != null) {
-                add(ConfigAttempt(null, null, null, false))
+            for (bFrames in listOf(EncodingSpec.MAX_B_FRAMES, 0)) {
+                if (resolvedSpec.operatingRate != null) {
+                    add(ConfigAttempt(resolvedSpec.bitrateMode, resolvedSpec.operatingRate, 0, true, bFrames))
+                    add(ConfigAttempt(resolvedSpec.bitrateMode, resolvedSpec.operatingRate, 0, false, bFrames))
+                }
+                add(ConfigAttempt(resolvedSpec.bitrateMode, null, 0, true, bFrames))
+                add(ConfigAttempt(resolvedSpec.bitrateMode, null, null, false, bFrames))
+                if (resolvedSpec.bitrateMode != null) {
+                    add(ConfigAttempt(null, null, null, false, bFrames))
+                }
             }
         }.distinct()
 
@@ -184,7 +187,8 @@ class NativeVideoEncoder(
                 frameRate = resolvedSpec.frameRate,
                 operatingRate = attempt.operatingRate,
                 priority = attempt.priority,
-                includeColorMetadata = attempt.includeColorMetadata
+                includeColorMetadata = attempt.includeColorMetadata,
+                maxBFrames = attempt.maxBFrames
             )
 
             val result = runCatching {
@@ -201,6 +205,7 @@ class NativeVideoEncoder(
                 currentCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
             if (result.isSuccess) {
+                muxer.setVideoBFramesEnabled(attempt.maxBFrames > 0)
                 verifiedConfigIndexCache[cacheKey] = attemptIdx
                 return
             }

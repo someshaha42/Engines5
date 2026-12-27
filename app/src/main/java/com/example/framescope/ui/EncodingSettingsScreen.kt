@@ -101,8 +101,13 @@ internal val COMMON_SPEC_ITEMS = listOf(
     ),
     FixedEncodingSpecItem(
         title = "Keyframe Interval (GOP)",
-        value = "2 Seconds (GOP)",
+        value = "5 Seconds (GOP)",
         icon = Icons.Rounded.Key
+    ),
+    FixedEncodingSpecItem(
+        title = "B-Frames",
+        value = "2 B-Frames (auto fallback if unsupported)",
+        icon = Icons.Rounded.Bolt
     ),
     FixedEncodingSpecItem(
         title = "Color Range",
