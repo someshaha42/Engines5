@@ -194,11 +194,7 @@ private val GoogleFilesAccentBlue = Color(0xFFA8C7FA)
 private val GoogleFilesSurface = Color(0xFF151C2C)
 private val GoogleFilesSurfaceAlt = Color(0xFF1F2A40)
 private val ViewerGlassRimTop = Color(0x4DFFFFFF)
-private val ViewerFloatingTextShadow = Shadow(
-    color = Color(0xB3000000),
-    offset = Offset(0f, 1.5f),
-    blurRadius = 6f
-)
+private val ViewerFloatingTextShadow = Shadow.None
 
 private const val VIEWER_PREFS_NAME = "framescope_viewer_prefs"
 private const val KEY_SKIP_SECONDS = "double_tap_skip_seconds"
@@ -606,12 +602,7 @@ internal fun ProjectMediaViewer(
     // Horizontal left/right project swipe offset
     var rawSwipeOffsetX by remember(project.id) { mutableFloatStateOf(0f) }
     var isSwipingProject by remember(project.id) { mutableStateOf(false) }
-    val animatedSwipeX by animateFloatAsState(
-        targetValue = rawSwipeOffsetX,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "viewer_project_swipe_x"
-    )
-    val effectiveSwipeX = if (isSwipingProject) rawSwipeOffsetX else animatedSwipeX
+    val effectiveSwipeX = rawSwipeOffsetX
 
     // Tap / Double-tap state (Files by Google behavior: single tap ALWAYS toggles show/hide controls!)
     var lastTapUpTimeMs by remember { mutableLongStateOf(0L) }
@@ -1457,15 +1448,6 @@ internal fun ProjectMediaViewer(
                 modifier = Modifier.align(Alignment.Center)
             ) {
                 val centerInteraction = remember { MutableInteractionSource() }
-                val centerPressed by centerInteraction.collectIsPressedAsState()
-                val centerScale by animateFloatAsState(
-                    targetValue = if (centerPressed) 0.88f else 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "viewer_center_play_scale"
-                )
                 val centerIcon = when {
                     hasCompleted && !isPlaying -> Icons.Rounded.Replay
                     isPlaying -> Icons.Rounded.Pause
@@ -1474,10 +1456,6 @@ internal fun ProjectMediaViewer(
                 Box(
                     modifier = Modifier
                         .size(64.dp)
-                        .graphicsLayer {
-                            scaleX = centerScale
-                            scaleY = centerScale
-                        }
                         .clip(CircleShape)
                         .clickable(
                             interactionSource = centerInteraction,
@@ -1944,23 +1922,10 @@ private fun FloatingViewerIconButton(
     content: @Composable BoxScope.() -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "viewer_floating_icon_scale"
-    )
 
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .size(size)
             .clip(CircleShape)
             .clickable(
@@ -1981,23 +1946,10 @@ private fun FloatingViewerPill(
     content: @Composable BoxScope.() -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "viewer_floating_pill_scale"
-    )
 
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .clip(RoundedCornerShape(50))
             .clickable(
                 interactionSource = interactionSource,
@@ -2025,11 +1977,7 @@ private fun SlimGoogleFilesSeekBar(
     val latestOnSeek by rememberUpdatedState(onSeek)
     val latestOnSeekFinished by rememberUpdatedState(onSeekFinished)
 
-    val thumbRadiusDp by animateFloatAsState(
-        targetValue = if (isDragging) 8.5f else 6.5f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "seekbar_thumb_radius"
-    )
+    val thumbRadiusDp = if (isDragging) 8.5f else 6.5f
 
     Box(
         modifier = modifier
@@ -2098,11 +2046,7 @@ private fun SlimGoogleFilesSeekBar(
             val activeWidth = (thumbCenterX - trackLeft).coerceAtLeast(0f)
             if (activeWidth > 0f) {
                 drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(Color(0xFF60A5FA), GoogleFilesAccentBlue),
-                        startX = trackLeft,
-                        endX = thumbCenterX.coerceAtLeast(trackLeft + 1f)
-                    ),
+                    color = GoogleFilesAccentBlue,
                     topLeft = Offset(trackLeft, trackTop),
                     size = Size(activeWidth, trackHeightPx),
                     cornerRadius = corner

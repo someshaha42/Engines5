@@ -1,16 +1,9 @@
 package com.example.framescope.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,7 +11,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -256,27 +248,6 @@ fun SelectableOptionCard(
     compact: Boolean = false,
     supportInfo: OptionSupportInfo? = null
 ) {
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) FrameScopeColors.SelectionBlue else FrameScopeColors.GlassRimTop,
-        label = "option_border"
-    )
-    val containerTop by animateColorAsState(
-        targetValue = if (selected) {
-            FrameScopeColors.SelectionBlueTint.copy(alpha = 0.28f)
-        } else {
-            FrameScopeColors.GlassFillTop
-        },
-        label = "option_bg_top"
-    )
-    val containerBottom by animateColorAsState(
-        targetValue = if (selected) {
-            FrameScopeColors.SelectionBlueTint.copy(alpha = 0.14f)
-        } else {
-            FrameScopeColors.InnerSurface
-        },
-        label = "option_bg_bottom"
-    )
-
     val shape = RoundedCornerShape(18.dp)
 
     Box(
@@ -394,16 +365,16 @@ fun FloatingPassThroughInfoContainer(
             screenContent()
         }
 
-        // Lightweight dark translucent scrim that dismisses when tapped outside
+        // Lightweight translucent scrim that dismisses when tapped outside
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(150))
+            enter = fadeIn(tween(100)),
+            exit = fadeOut(tween(100))
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.52f))
+                    .background(Color.Black.copy(alpha = 0.28f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -412,11 +383,11 @@ fun FloatingPassThroughInfoContainer(
             )
         }
 
-        // Lightweight Info Overlay Card (no blur/shadow)
+        // Lightweight Info Overlay Card (no blur/shadow/scale)
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180)),
-            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.96f, animationSpec = tween(150)),
+            enter = fadeIn(tween(100)),
+            exit = fadeOut(tween(100)),
             modifier = Modifier
                 .align(overlayAlignment)
                 .padding(overlayPadding)
@@ -460,16 +431,11 @@ fun FloatingInfoItemRow(
     statusPositive: Boolean? = null
 ) {
     val isDark = FrameScopeColors.IsDark
-    val haloShadow = androidx.compose.ui.graphics.Shadow(
-        color = if (isDark) Color(0xF0000000) else Color(0xFAFFFFFF),
-        offset = Offset.Zero,
-        blurRadius = 12f
-    )
     val labelColor = if (isDark) Color(0xFFD6E4FF) else Color(0xFF1E3A8A)
     val valueColor = when (statusPositive) {
-        true -> if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
-        false -> if (isDark) Color(0xFFFB7185) else Color(0xFFB91C1C)
-        null -> if (isDark) Color.White else Color(0xFF0A0F1A)
+        true -> FrameScopeColors.ReadyGreen
+        false -> FrameScopeColors.SpecRedText
+        null -> FrameScopeColors.TextPrimary
     }
 
     val lineText = androidx.compose.ui.text.buildAnnotatedString {
@@ -500,8 +466,7 @@ fun FloatingInfoItemRow(
             fontFeatureSettings = "tnum",
             fontSize = 15.5.sp,
             lineHeight = 21.sp,
-            fontWeight = FontWeight.Bold,
-            shadow = haloShadow
+            fontWeight = FontWeight.Bold
         ),
         modifier = Modifier.fillMaxWidth()
     )

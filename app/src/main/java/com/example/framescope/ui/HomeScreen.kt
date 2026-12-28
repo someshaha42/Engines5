@@ -12,11 +12,6 @@ import android.view.Display
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -561,21 +556,10 @@ private fun HeroRecordingCard(
 
     val elapsedSeconds = (sessionState as? RecordingSessionState.Recording)?.elapsedSeconds ?: 0L
 
-    val infiniteTransition = rememberInfiniteTransition(label = "recording_pulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 700),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_alpha"
-    )
-
     NeumorphicGlassCard(
         cornerRadius = 22.dp,
-        elevation = 6.dp,
-        accentBorder = if (isRecording) FrameScopeColors.RecordRed.copy(alpha = pulseAlpha) else null
+        elevation = 0.dp,
+        accentBorder = if (isRecording) FrameScopeColors.RecordRed else null
     ) {
         Column(
             modifier = Modifier

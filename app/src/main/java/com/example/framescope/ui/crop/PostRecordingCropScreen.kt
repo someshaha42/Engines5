@@ -2,10 +2,9 @@ package com.example.framescope.ui.crop
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -418,8 +417,8 @@ fun PostRecordingCropScreen(
 
                                         androidx.compose.animation.AnimatedVisibility(
                                             visible = isVolumeBarOpen,
-                                            enter = fadeIn() + slideInVertically { it / 2 },
-                                            exit = fadeOut() + slideOutVertically { it / 2 },
+                                            enter = fadeIn(tween(100)),
+                                            exit = fadeOut(tween(100)),
                                             modifier = Modifier
                                                 .align(Alignment.BottomCenter)
                                                 .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -427,8 +426,8 @@ fun PostRecordingCropScreen(
                                             val sliderPct = (uiState.videoVolume * 100f).roundToInt().coerceIn(0, 100)
                                             Surface(
                                                 shape = RoundedCornerShape(18.dp),
-                                                color = Color(0xBD101622),
-                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                                color = Color(0x991E2430),
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .testTag("crop_volume_floating_bar")

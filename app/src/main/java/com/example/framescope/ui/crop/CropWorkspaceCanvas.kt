@@ -3,9 +3,6 @@ package com.example.framescope.ui.crop
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.annotation.OptIn
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -194,16 +191,8 @@ fun CropWorkspaceCanvas(
         val targetCanvasWidthDp = minOf(availW, widthFromH)
         val targetCanvasHeightDp = (targetCanvasWidthDp / targetWorkspaceRatio).coerceAtLeast(100.dp)
 
-        val canvasWidthDp by animateDpAsState(
-            targetValue = targetCanvasWidthDp,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-            label = "preview_canvas_width"
-        )
-        val canvasHeightDp by animateDpAsState(
-            targetValue = targetCanvasHeightDp,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-            label = "preview_canvas_height"
-        )
+        val canvasWidthDp = targetCanvasWidthDp
+        val canvasHeightDp = targetCanvasHeightDp
 
         val canvasWidthPx = with(density) { canvasWidthDp.toPx() }.coerceAtLeast(1f)
         val canvasHeightPx = with(density) { canvasHeightDp.toPx() }.coerceAtLeast(1f)
