@@ -1260,14 +1260,7 @@ object VideoCropProcessor {
                     val safeLow = rawLow.coerceAtLeast(MIN_SAFE_ENCODER_BITRATE_BPS).coerceAtMost(rawHigh)
                     val safeBitrate = requestedBitrateBps.coerceIn(safeLow, rawHigh)
 
-                    val bitrateMode = when {
-                        encoderCaps == null -> MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
-                        encoderCaps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) ->
-                            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
-                        encoderCaps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) ->
-                            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
-                        else -> null
-                    }
+                    val bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
 
                     val preferredComplexity = runCatching {
                         if (highQualityMode) {
@@ -1317,7 +1310,7 @@ object VideoCropProcessor {
                         height = (requestedHeight and 15.inv()).coerceAtLeast(16),
                         frameRate = frameRate,
                         bitrateBps = requestedBitrateBps,
-                        bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+                        bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
                         preferredComplexity = null,
                         preferredOperatingRate = (frameRate * 4).coerceIn(120, 240),
                         highQualityMode = highQualityMode

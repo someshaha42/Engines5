@@ -1,5 +1,6 @@
 package com.example.framescope.data
 
+import com.example.framescope.encoding.EncodingSpec
 import com.example.framescope.encoding.EncodingTab
 import com.example.framescope.encoding.RecordingOrientation
 
@@ -30,7 +31,11 @@ data class AppSettings(
     val bitrateMbps: Int = EncodingTab.H265.defaultBitrateMbps,
     val showRegionBorder: Boolean = false,
     val regionBounds: RegionBounds = RegionBounds(),
-    val keepScreenAwake: Boolean = false
+    val keepScreenAwake: Boolean = false,
+    val iFrameIntervalSeconds: Int = EncodingSpec.DEFAULT_I_FRAME_INTERVAL_SECONDS,
+    val keyframeIntervalSeconds: Int = EncodingSpec.DEFAULT_KEYFRAME_INTERVAL_SECONDS,
+    val idrIntervalSeconds: Int = EncodingSpec.DEFAULT_IDR_INTERVAL_SECONDS,
+    val bFrames: Int = EncodingSpec.DEFAULT_B_FRAMES
 ) {
     val effectiveBitrateBps: Int
         get() = videoCodec.defaultBitrateMbps * 1_000_000

@@ -69,7 +69,7 @@ internal data class FixedEncodingSpecItem(
 internal val COMMON_SPEC_ITEMS = listOf(
     FixedEncodingSpecItem(
         title = "Bitrate Mode",
-        value = "VBR (Variable Bitrate)",
+        value = "CBR (Constant Bitrate)",
         icon = Icons.Rounded.Tune
     ),
     FixedEncodingSpecItem(
@@ -98,13 +98,23 @@ internal val COMMON_SPEC_ITEMS = listOf(
         icon = Icons.Rounded.Bolt
     ),
     FixedEncodingSpecItem(
-        title = "Keyframe Interval (GOP)",
-        value = "5 Seconds (GOP)",
+        title = "I-Frame Interval",
+        value = "5 seconds",
+        icon = Icons.Rounded.Key
+    ),
+    FixedEncodingSpecItem(
+        title = "Keyframe Interval",
+        value = "5 seconds",
+        icon = Icons.Rounded.Key
+    ),
+    FixedEncodingSpecItem(
+        title = "IDR Interval",
+        value = "5 seconds",
         icon = Icons.Rounded.Key
     ),
     FixedEncodingSpecItem(
         title = "B-Frames",
-        value = "2 B-Frames (auto fallback if unsupported)",
+        value = "5",
         icon = Icons.Rounded.Bolt
     ),
     FixedEncodingSpecItem(
@@ -184,7 +194,14 @@ fun EncodingSettingsScreen(
                     )
 
                     COMMON_SPEC_ITEMS.forEach { spec ->
-                        EncodingSpecCard(item = spec)
+                        val resolvedSpec = when (spec.title) {
+                            "I-Frame Interval" -> spec.copy(value = "${settings.iFrameIntervalSeconds} seconds")
+                            "Keyframe Interval" -> spec.copy(value = "${settings.keyframeIntervalSeconds} seconds")
+                            "IDR Interval" -> spec.copy(value = "${settings.idrIntervalSeconds} seconds")
+                            "B-Frames" -> spec.copy(value = "${settings.bFrames}")
+                            else -> spec
+                        }
+                        EncodingSpecCard(item = resolvedSpec)
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))

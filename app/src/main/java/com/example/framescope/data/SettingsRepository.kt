@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.framescope.encoding.EncodingSpec
 import com.example.framescope.encoding.EncodingTab
 import com.example.framescope.encoding.RecordingOrientation
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +28,10 @@ class SettingsRepository(private val context: Context) {
         val REGION_RIGHT = floatPreferencesKey("region_right")
         val REGION_BOTTOM = floatPreferencesKey("region_bottom")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
+        val I_FRAME_INTERVAL = intPreferencesKey("i_frame_interval_seconds")
+        val KEYFRAME_INTERVAL = intPreferencesKey("keyframe_interval_seconds")
+        val IDR_INTERVAL = intPreferencesKey("idr_interval_seconds")
+        val B_FRAMES = intPreferencesKey("b_frames")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -46,7 +52,11 @@ class SettingsRepository(private val context: Context) {
                 rightFraction = prefs[Keys.REGION_RIGHT] ?: 0.92f,
                 bottomFraction = prefs[Keys.REGION_BOTTOM] ?: 0.80f
             ),
-            keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false
+            keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
+            iFrameIntervalSeconds = (prefs[Keys.I_FRAME_INTERVAL] ?: EncodingSpec.DEFAULT_I_FRAME_INTERVAL_SECONDS).coerceAtLeast(1),
+            keyframeIntervalSeconds = (prefs[Keys.KEYFRAME_INTERVAL] ?: EncodingSpec.DEFAULT_KEYFRAME_INTERVAL_SECONDS).coerceAtLeast(1),
+            idrIntervalSeconds = (prefs[Keys.IDR_INTERVAL] ?: EncodingSpec.DEFAULT_IDR_INTERVAL_SECONDS).coerceAtLeast(1),
+            bFrames = (prefs[Keys.B_FRAMES] ?: EncodingSpec.DEFAULT_B_FRAMES).coerceAtLeast(0)
         )
     }
 
@@ -73,5 +83,21 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setKeepScreenAwake(keepAwake: Boolean) {
         context.settingsDataStore.edit { it[Keys.KEEP_SCREEN_AWAKE] = keepAwake }
+    }
+
+    suspend fun setIFrameIntervalSeconds(seconds: Int) {
+        context.settingsDataStore.edit { it[Keys.I_FRAME_INTERVAL] = seconds.coerceAtLeast(1) }
+    }
+
+    suspend fun setKeyframeIntervalSeconds(seconds: Int) {
+        context.settingsDataStore.edit { it[Keys.KEYFRAME_INTERVAL] = seconds.coerceAtLeast(1) }
+    }
+
+    suspend fun setIdrIntervalSeconds(seconds: Int) {
+        context.settingsDataStore.edit { it[Keys.IDR_INTERVAL] = seconds.coerceAtLeast(1) }
+    }
+
+    suspend fun setBFrames(count: Int) {
+        context.settingsDataStore.edit { it[Keys.B_FRAMES] = count.coerceAtLeast(0) }
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,23 +37,30 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.StayCurrentLandscape
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,13 +68,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -74,12 +81,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.framescope.R
+import com.example.framescope.data.AppSettings
 import com.example.framescope.encoding.EncodingForegroundService
 import com.example.framescope.encoding.EncodingTab
 import com.example.framescope.encoding.RecordingOrientation
@@ -157,6 +167,10 @@ fun HomeScreen(
                 putExtra(EncodingForegroundService.EXTRA_SUMMARY, summaryLine)
                 putExtra(EncodingForegroundService.EXTRA_SHOW_BORDER, false)
                 putExtra(EncodingForegroundService.EXTRA_IS_REGION, false)
+                putExtra(EncodingForegroundService.EXTRA_I_FRAME_INTERVAL, settings.iFrameIntervalSeconds)
+                putExtra(EncodingForegroundService.EXTRA_KEYFRAME_INTERVAL, settings.keyframeIntervalSeconds)
+                putExtra(EncodingForegroundService.EXTRA_IDR_INTERVAL, settings.idrIntervalSeconds)
+                putExtra(EncodingForegroundService.EXTRA_B_FRAMES, settings.bFrames)
             }
             runCatching {
                 ContextCompat.startForegroundService(context, startIntent)
@@ -283,6 +297,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(scrollState)
+                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -304,6 +319,14 @@ fun HomeScreen(
                         selected = settings.orientation,
                         enabled = controlsEnabled,
                         onSelect = viewModel::setOrientation
+                    )
+                    EncodingParametersSection(
+                        settings = settings,
+                        enabled = controlsEnabled,
+                        onUpdateIFrameInterval = viewModel::setIFrameIntervalSeconds,
+                        onUpdateKeyframeInterval = viewModel::setKeyframeIntervalSeconds,
+                        onUpdateIdrInterval = viewModel::setIdrIntervalSeconds,
+                        onUpdateBFrames = viewModel::setBFrames
                     )
                 }
             }
@@ -601,6 +624,259 @@ private fun OrientationSection(
             )
         }
     }
+}
+
+private enum class EditableEncodingParam(
+    val label: String,
+    val unitSuffix: String,
+    val minValue: Int,
+    val testTag: String
+) {
+    I_FRAME("I-Frame Interval", "seconds", 1, "i_frame_interval"),
+    KEYFRAME("Keyframe Interval", "seconds", 1, "keyframe_interval"),
+    IDR("IDR Interval", "seconds", 1, "idr_interval"),
+    B_FRAMES("B-Frames", "", 0, "b_frames")
+}
+
+@Composable
+private fun EncodingParametersSection(
+    settings: AppSettings,
+    enabled: Boolean,
+    onUpdateIFrameInterval: (Int) -> Unit,
+    onUpdateKeyframeInterval: (Int) -> Unit,
+    onUpdateIdrInterval: (Int) -> Unit,
+    onUpdateBFrames: (Int) -> Unit
+) {
+    var editingParam by remember { mutableStateOf<EditableEncodingParam?>(null) }
+
+    NeumorphicGlassCard(
+        cornerRadius = 20.dp,
+        elevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp)
+        ) {
+            CompactEditableParamRow(
+                label = EditableEncodingParam.I_FRAME.label,
+                valueText = "${settings.iFrameIntervalSeconds} seconds",
+                enabled = enabled,
+                editTestTag = "edit_i_frame_interval_button",
+                onEditClick = { editingParam = EditableEncodingParam.I_FRAME }
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = FrameScopeColors.BorderSubtle
+            )
+            CompactEditableParamRow(
+                label = EditableEncodingParam.KEYFRAME.label,
+                valueText = "${settings.keyframeIntervalSeconds} seconds",
+                enabled = enabled,
+                editTestTag = "edit_keyframe_interval_button",
+                onEditClick = { editingParam = EditableEncodingParam.KEYFRAME }
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = FrameScopeColors.BorderSubtle
+            )
+            CompactEditableParamRow(
+                label = EditableEncodingParam.IDR.label,
+                valueText = "${settings.idrIntervalSeconds} seconds",
+                enabled = enabled,
+                editTestTag = "edit_idr_interval_button",
+                onEditClick = { editingParam = EditableEncodingParam.IDR }
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = FrameScopeColors.BorderSubtle
+            )
+            CompactEditableParamRow(
+                label = EditableEncodingParam.B_FRAMES.label,
+                valueText = "${settings.bFrames}",
+                enabled = enabled,
+                editTestTag = "edit_b_frames_button",
+                onEditClick = { editingParam = EditableEncodingParam.B_FRAMES }
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = FrameScopeColors.BorderSubtle
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+                    .testTag("bitrate_mode_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Bitrate Mode",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = FrameScopeColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "CBR Constant Bitrate",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = FrameScopeColors.SelectionBlue,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    editingParam?.let { param ->
+        val currentValue = when (param) {
+            EditableEncodingParam.I_FRAME -> settings.iFrameIntervalSeconds
+            EditableEncodingParam.KEYFRAME -> settings.keyframeIntervalSeconds
+            EditableEncodingParam.IDR -> settings.idrIntervalSeconds
+            EditableEncodingParam.B_FRAMES -> settings.bFrames
+        }
+        val onValueChange: (Int) -> Unit = when (param) {
+            EditableEncodingParam.I_FRAME -> onUpdateIFrameInterval
+            EditableEncodingParam.KEYFRAME -> onUpdateKeyframeInterval
+            EditableEncodingParam.IDR -> onUpdateIdrInterval
+            EditableEncodingParam.B_FRAMES -> onUpdateBFrames
+        }
+        EncodingParamEditDialog(
+            param = param,
+            initialValue = currentValue,
+            onValueChange = onValueChange,
+            onDismiss = { editingParam = null }
+        )
+    }
+}
+
+@Composable
+private fun CompactEditableParamRow(
+    label: String,
+    valueText: String,
+    enabled: Boolean,
+    editTestTag: String,
+    onEditClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = FrameScopeColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = valueText,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 13.sp,
+                fontFeatureSettings = "tnum",
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = FrameScopeColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        IconButton(
+            onClick = onEditClick,
+            enabled = enabled,
+            modifier = Modifier.testTag(editTestTag)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = "Edit $label",
+                tint = if (enabled) FrameScopeColors.SelectionBlue else FrameScopeColors.TextSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EncodingParamEditDialog(
+    param: EditableEncodingParam,
+    initialValue: Int,
+    onValueChange: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var text by remember(param) { mutableStateOf(initialValue.toString()) }
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(param) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FrameScopeColors.BackgroundSecondary,
+        shape = RoundedCornerShape(18.dp),
+        title = {
+            Text(
+                text = param.label,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = FrameScopeColors.TextPrimary
+            )
+        },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { raw ->
+                    val digitsOnly = raw.filter { it.isDigit() }
+                    text = digitsOnly
+                    val parsed = digitsOnly.toIntOrNull()
+                    if (parsed != null && parsed >= param.minValue) {
+                        onValueChange(parsed)
+                    }
+                },
+                singleLine = true,
+                suffix = if (param.unitSuffix.isNotEmpty()) {
+                    {
+                        Text(
+                            text = param.unitSuffix,
+                            color = FrameScopeColors.TextSecondary
+                        )
+                    }
+                } else null,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { onDismiss() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .testTag("edit_${param.testTag}_input")
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("edit_${param.testTag}_done")
+            ) {
+                Text(
+                    text = "Done",
+                    color = FrameScopeColors.SelectionBlue,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    )
 }
 
 private data class DeviceDisplayInfo(

@@ -65,6 +65,10 @@ class EncodingForegroundService : Service() {
         const val EXTRA_SESSION_ID = "recording_session_id"
         const val EXTRA_RECORDING_URI = "recording_uri"
         const val EXTRA_RECORDING_PATH = "recording_file_path"
+        const val EXTRA_I_FRAME_INTERVAL = "i_frame_interval_seconds"
+        const val EXTRA_KEYFRAME_INTERVAL = "keyframe_interval_seconds"
+        const val EXTRA_IDR_INTERVAL = "idr_interval_seconds"
+        const val EXTRA_B_FRAMES = "max_b_frames"
 
         private const val CHANNEL_ID = "framescope_encoding"
         private const val NOTIFICATION_ID = 4101
@@ -223,6 +227,23 @@ class EncodingForegroundService : Service() {
             val nativeMuxer = NativeMuxer(outputPath)
             muxer = nativeMuxer
 
+            val iFrameIntervalSec = intent.getIntExtra(
+                EXTRA_I_FRAME_INTERVAL,
+                EncodingSpec.DEFAULT_I_FRAME_INTERVAL_SECONDS
+            ).coerceAtLeast(1)
+            val keyframeIntervalSec = intent.getIntExtra(
+                EXTRA_KEYFRAME_INTERVAL,
+                EncodingSpec.DEFAULT_KEYFRAME_INTERVAL_SECONDS
+            ).coerceAtLeast(1)
+            val idrIntervalSec = intent.getIntExtra(
+                EXTRA_IDR_INTERVAL,
+                EncodingSpec.DEFAULT_IDR_INTERVAL_SECONDS
+            ).coerceAtLeast(1)
+            val bFrames = intent.getIntExtra(
+                EXTRA_B_FRAMES,
+                EncodingSpec.DEFAULT_B_FRAMES
+            ).coerceAtLeast(0)
+
             val vEncoder = NativeVideoEncoder(
                 tab = tab,
                 width = width,
@@ -230,6 +251,10 @@ class EncodingForegroundService : Service() {
                 existingProjectVideoBitrate = bitrate,
                 muxer = nativeMuxer,
                 preferredFrameRate = preferredFrameRate,
+                iFrameIntervalSeconds = iFrameIntervalSec,
+                keyframeIntervalSeconds = keyframeIntervalSec,
+                idrIntervalSeconds = idrIntervalSec,
+                maxBFrames = bFrames,
                 onFatalError = { err ->
                     stopRecording(fatalError = err.message ?: "Video encoder error")
                 }

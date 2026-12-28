@@ -70,6 +70,30 @@ class HomeViewModel(
         }
     }
 
+    fun setIFrameIntervalSeconds(seconds: Int) {
+        viewModelScope.launch {
+            settingsRepository.setIFrameIntervalSeconds(seconds)
+        }
+    }
+
+    fun setKeyframeIntervalSeconds(seconds: Int) {
+        viewModelScope.launch {
+            settingsRepository.setKeyframeIntervalSeconds(seconds)
+        }
+    }
+
+    fun setIdrIntervalSeconds(seconds: Int) {
+        viewModelScope.launch {
+            settingsRepository.setIdrIntervalSeconds(seconds)
+        }
+    }
+
+    fun setBFrames(count: Int) {
+        viewModelScope.launch {
+            settingsRepository.setBFrames(count)
+        }
+    }
+
     fun clearStatusMessage() {
         _statusMessage.value = null
     }

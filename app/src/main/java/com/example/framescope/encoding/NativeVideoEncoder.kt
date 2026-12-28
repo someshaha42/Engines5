@@ -4,6 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
@@ -20,6 +21,10 @@ class NativeVideoEncoder(
     private val existingProjectVideoBitrate: Int,
     private val muxer: NativeMuxer,
     private val preferredFrameRate: Int = 60,
+    private val iFrameIntervalSeconds: Int = EncodingSpec.DEFAULT_I_FRAME_INTERVAL_SECONDS,
+    private val keyframeIntervalSeconds: Int = EncodingSpec.DEFAULT_KEYFRAME_INTERVAL_SECONDS,
+    private val idrIntervalSeconds: Int = EncodingSpec.DEFAULT_IDR_INTERVAL_SECONDS,
+    private val maxBFrames: Int = EncodingSpec.DEFAULT_B_FRAMES,
     private val onFatalError: (Throwable) -> Unit
 ) {
     private data class ResolvedEncoderSpec(
@@ -78,6 +83,7 @@ class NativeVideoEncoder(
             inputSurface = surface
             codec = mediaCodec
             mediaCodec.start()
+            scheduleSyncFrameIfNeeded(mediaCodec, handler)
         } catch (t: Throwable) {
             runCatching { mediaCodec?.stop() }
             runCatching { mediaCodec?.release() }
@@ -149,21 +155,22 @@ class NativeVideoEncoder(
     }
 
     private fun configureNativeCodec(mediaCodec: MediaCodec, handler: Handler) {
+        val safeBFrames = maxBFrames.coerceAtLeast(0)
+        val safeIFrameSec = iFrameIntervalSeconds.coerceAtLeast(1)
+        val bFrameCandidates = if (safeBFrames > 0) listOf(safeBFrames, 0) else listOf(0)
+        val cbrMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
         val attempts = buildList {
-            for (bFrames in listOf(EncodingSpec.MAX_B_FRAMES, 0)) {
+            for (bFrames in bFrameCandidates) {
                 if (resolvedSpec.operatingRate != null) {
-                    add(ConfigAttempt(resolvedSpec.bitrateMode, resolvedSpec.operatingRate, 0, true, bFrames))
-                    add(ConfigAttempt(resolvedSpec.bitrateMode, resolvedSpec.operatingRate, 0, false, bFrames))
+                    add(ConfigAttempt(cbrMode, resolvedSpec.operatingRate, 0, true, bFrames))
+                    add(ConfigAttempt(cbrMode, resolvedSpec.operatingRate, 0, false, bFrames))
                 }
-                add(ConfigAttempt(resolvedSpec.bitrateMode, null, 0, true, bFrames))
-                add(ConfigAttempt(resolvedSpec.bitrateMode, null, null, false, bFrames))
-                if (resolvedSpec.bitrateMode != null) {
-                    add(ConfigAttempt(null, null, null, false, bFrames))
-                }
+                add(ConfigAttempt(cbrMode, null, 0, true, bFrames))
+                add(ConfigAttempt(cbrMode, null, null, false, bFrames))
             }
         }.distinct()
 
-        val cacheKey = "${resolvedSpec.codecName ?: "default"}|$activeMime"
+        val cacheKey = "${resolvedSpec.codecName ?: "default"}|$activeMime|$safeIFrameSec|$safeBFrames|CBR"
         val cachedIdx = verifiedConfigIndexCache[cacheKey]
         val orderedIndices = if (cachedIdx != null && cachedIdx in attempts.indices) {
             listOf(cachedIdx) + attempts.indices.filter { it != cachedIdx }
@@ -188,6 +195,7 @@ class NativeVideoEncoder(
                 operatingRate = attempt.operatingRate,
                 priority = attempt.priority,
                 includeColorMetadata = attempt.includeColorMetadata,
+                iFrameIntervalSeconds = safeIFrameSec,
                 maxBFrames = attempt.maxBFrames
             )
 
@@ -246,15 +254,7 @@ class NativeVideoEncoder(
                 val highBps = videoCaps.bitrateRange.upper.coerceAtLeast(lowBps)
                 val safeBitrate = existingProjectVideoBitrate.coerceIn(lowBps, highBps)
 
-                val encoderCaps = caps.encoderCapabilities
-                val bitrateMode = when {
-                    encoderCaps == null -> MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
-                    encoderCaps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) ->
-                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
-                    encoderCaps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) ->
-                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
-                    else -> null
-                }
+                val bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
 
                 val coversRate = runCatching {
                     videoCaps.areSizeAndRateSupported(alignedW, alignedH, safeFps.toDouble())
@@ -296,9 +296,37 @@ class NativeVideoEncoder(
             height = requestedH,
             bitrateBps = existingProjectVideoBitrate.coerceAtLeast(250_000),
             frameRate = safeFps,
-            bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+            bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
             operatingRate = safeFps
         )
+    }
+
+    private var syncFrameRunnable: Runnable? = null
+
+    private fun scheduleSyncFrameIfNeeded(mediaCodec: MediaCodec, handler: Handler) {
+        val syncIntervalSec = minOf(
+            keyframeIntervalSeconds.coerceAtLeast(1),
+            idrIntervalSeconds.coerceAtLeast(1)
+        )
+        if (syncIntervalSec >= iFrameIntervalSeconds.coerceAtLeast(1)) return
+        val intervalMs = syncIntervalSec * 1_000L
+        val task = object : Runnable {
+            override fun run() {
+                if (stopped.get()) return
+                runCatching {
+                    mediaCodec.setParameters(
+                        Bundle().apply {
+                            putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                        }
+                    )
+                }
+                if (!stopped.get()) {
+                    handler.postDelayed(this, intervalMs)
+                }
+            }
+        }
+        syncFrameRunnable = task
+        handler.postDelayed(task, intervalMs)
     }
 
     private fun fitEncoderDimensions(
@@ -361,6 +389,10 @@ class NativeVideoEncoder(
         runCatching { eosLatch.await(1_500, TimeUnit.MILLISECONDS) }
 
         val handler = callbackHandler
+        syncFrameRunnable?.let { task ->
+            handler?.removeCallbacks(task)
+            syncFrameRunnable = null
+        }
         if (handler != null && encoderThread?.isAlive == true) {
             val releaseLatch = CountDownLatch(1)
             val posted = handler.post {
