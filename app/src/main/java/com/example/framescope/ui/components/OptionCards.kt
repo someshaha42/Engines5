@@ -278,26 +278,11 @@ fun SelectableOptionCard(
     )
 
     val shape = RoundedCornerShape(18.dp)
-    val lightShadow = FrameScopeColors.NeuShadowLight
-    val darkShadow = FrameScopeColors.NeuShadowDark
 
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(shape)
-            .background(
-                brush = Brush.linearGradient(colors = listOf(containerTop, containerBottom))
-            )
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        borderColor,
-                        if (selected) borderColor.copy(alpha = 0.45f) else FrameScopeColors.GlassRimBottom
-                    )
-                ),
-                shape = shape
-            )
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag)
     ) {
@@ -311,41 +296,12 @@ fun SelectableOptionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(if (compact) 30.dp else 36.dp)
-                        .clip(RoundedCornerShape(if (compact) 9.dp else 11.dp))
-                        .background(
-                            brush = if (selected) {
-                                Brush.linearGradient(
-                                    listOf(
-                                        FrameScopeColors.SelectionBlueLight,
-                                        FrameScopeColors.SelectionBlue
-                                    )
-                                )
-                            } else {
-                                Brush.linearGradient(
-                                    listOf(
-                                        FrameScopeColors.GlassFillTop,
-                                        FrameScopeColors.ElevatedSurface
-                                    )
-                                )
-                            }
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) Color.White.copy(alpha = 0.4f) else FrameScopeColors.GlassRimTop,
-                            shape = RoundedCornerShape(if (compact) 9.dp else 11.dp)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = title,
-                        tint = if (selected) Color.White else FrameScopeColors.TextSecondary,
-                        modifier = Modifier.size(if (compact) 16.dp else 18.dp)
-                    )
-                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = if (selected) FrameScopeColors.SelectionBlue else FrameScopeColors.TextSecondary,
+                    modifier = Modifier.size(if (compact) 20.dp else 22.dp)
+                )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

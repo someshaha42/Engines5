@@ -394,26 +394,10 @@ private fun FixedActiveOptionCard(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(16.dp)
-    val borderColor = FrameScopeColors.SelectionBlue
 
     Box(
         modifier = modifier
             .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        FrameScopeColors.SelectionBlueTint.copy(alpha = 0.28f),
-                        FrameScopeColors.SelectionBlueTint.copy(alpha = 0.14f)
-                    )
-                )
-            )
-            .border(
-                width = 1.5.dp,
-                brush = Brush.linearGradient(
-                    listOf(borderColor, borderColor.copy(alpha = 0.45f))
-                ),
-                shape = shape
-            )
             .testTag(testTag)
     ) {
         Column(
@@ -427,29 +411,12 @@ private fun FixedActiveOptionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            brush = Brush.linearGradient(
-                                listOf(FrameScopeColors.SelectionBlueLight, FrameScopeColors.SelectionBlue)
-                            )
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = 0.4f),
-                            shape = RoundedCornerShape(8.dp)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = title,
-                        tint = Color.White,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = FrameScopeColors.SelectionBlue,
+                    modifier = Modifier.size(20.dp)
+                )
 
                 ActiveCheckBadge()
             }
@@ -483,27 +450,14 @@ private fun FixedActiveOptionCard(
 
 @Composable
 private fun ActiveCheckBadge() {
-    Box(
-        modifier = Modifier
-            .size(22.dp)
-            .clip(CircleShape)
-            .background(
-                brush = Brush.linearGradient(
-                    listOf(FrameScopeColors.SelectionBlueLight, FrameScopeColors.SelectionBlue)
-                )
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = "✓",
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.5.sp
-            ),
-            color = Color.White
-        )
-    }
+    Text(
+        text = "✓",
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp
+        ),
+        color = FrameScopeColors.SelectionBlue
+    )
 }
 
 @Composable
@@ -520,25 +474,12 @@ private fun HomeTopBar(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(
-                    brush = Brush.linearGradient(
-                        listOf(FrameScopeColors.SelectionBlueLight, FrameScopeColors.SelectionBlue)
-                    )
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(11.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Videocam,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-        }
+        Icon(
+            imageVector = Icons.Rounded.Videocam,
+            contentDescription = null,
+            tint = FrameScopeColors.SelectionBlue,
+            modifier = Modifier.size(24.dp)
+        )
 
         Spacer(modifier = Modifier.width(10.dp))
 

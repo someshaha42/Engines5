@@ -217,25 +217,12 @@ private fun ActiveCodecHeaderCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(
-                            brush = Brush.linearGradient(
-                                listOf(FrameScopeColors.SelectionBlueLight, FrameScopeColors.SelectionBlue)
-                            )
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(11.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = FrameScopeColors.SelectionBlue,
+                    modifier = Modifier.size(22.dp)
+                )
                 Text(
                     text = codec.displayName,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -246,8 +233,7 @@ private fun ActiveCodecHeaderCard(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
-                color = FrameScopeColors.SelectionBlueTint,
-                border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.4f))
+                color = Color.Transparent
             ) {
                 Row(
                     modifier = Modifier
@@ -291,21 +277,12 @@ private fun EncodingSpecCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(FrameScopeColors.InnerSurface)
-                        .border(1.dp, FrameScopeColors.GlassRimTop, RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = item.icon,
-                        contentDescription = null,
-                        tint = FrameScopeColors.SelectionBlue,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+                Icon(
+                    imageVector = item.icon,
+                    contentDescription = null,
+                    tint = FrameScopeColors.SelectionBlue,
+                    modifier = Modifier.size(20.dp)
+                )
                 Text(
                     text = item.title,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -316,8 +293,7 @@ private fun EncodingSpecCard(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
-                color = FrameScopeColors.InsetTrack.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, FrameScopeColors.GlassRimBottom)
+                color = Color.Transparent
             ) {
                 Column(
                     modifier = Modifier

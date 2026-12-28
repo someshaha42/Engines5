@@ -261,21 +261,12 @@ fun RecordedVideosScreen(
                                     .padding(horizontal = 24.dp, vertical = 32.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(FrameScopeColors.InnerSurface)
-                                        .border(1.dp, FrameScopeColors.GlassRimTop, RoundedCornerShape(20.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.VideoLibrary,
-                                        contentDescription = null,
-                                        tint = FrameScopeColors.SelectionBlue,
-                                        modifier = Modifier.size(32.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.VideoLibrary,
+                                    contentDescription = null,
+                                    tint = FrameScopeColors.SelectionBlue,
+                                    modifier = Modifier.size(40.dp)
+                                )
                                 Spacer(modifier = Modifier.height(18.dp))
                                 Text(
                                     text = "No videos yet",
@@ -419,8 +410,7 @@ private fun UniversalVideoItemCard(
                 Box(
                     modifier = Modifier
                         .size(56.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(FrameScopeColors.ElevatedSurface),
+                        .clip(RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     if (thumbBitmap != null) {
@@ -477,8 +467,7 @@ private fun UniversalVideoItemCard(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = FrameScopeColors.ElevatedSurface,
-                        border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
+                        color = Color.Transparent,
                         modifier = Modifier
                             .size(38.dp)
                             .minimumInteractiveComponentSize()
@@ -491,15 +480,14 @@ private fun UniversalVideoItemCard(
                                 imageVector = Icons.Outlined.Info,
                                 contentDescription = "Video info",
                                 tint = FrameScopeColors.SelectionBlue,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
 
                     Surface(
                         shape = CircleShape,
-                        color = FrameScopeColors.SelectionBlueTint,
-                        border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
+                        color = Color.Transparent,
                         modifier = Modifier
                             .size(44.dp)
                             .minimumInteractiveComponentSize()
@@ -512,7 +500,7 @@ private fun UniversalVideoItemCard(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = "Play video",
                                 tint = FrameScopeColors.SelectionBlue,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                     }
@@ -534,8 +522,7 @@ private fun UniversalVideoItemCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = FrameScopeColors.SpecRedContainer.copy(alpha = 0.65f),
-                    border = BorderStroke(1.dp, FrameScopeColors.SpecRedBorder),
+                    color = Color.Transparent,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
@@ -584,8 +571,7 @@ private fun UniversalVideoItemCard(
 
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = FrameScopeColors.ElevatedSurface,
-                        border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
+                        color = Color.Transparent,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(8.dp))

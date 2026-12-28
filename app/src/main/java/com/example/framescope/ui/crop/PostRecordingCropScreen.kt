@@ -502,19 +502,7 @@ fun PostRecordingCropScreen(
                                         ) {
                                             Surface(
                                                 shape = RoundedCornerShape(10.dp),
-                                                color = if (isVolumeBarOpen) {
-                                                    FrameScopeColors.SelectionBlue
-                                                } else {
-                                                    FrameScopeColors.InnerSurface
-                                                },
-                                                border = BorderStroke(
-                                                    1.dp,
-                                                    if (isVolumeBarOpen) {
-                                                        FrameScopeColors.SelectionBlue
-                                                    } else {
-                                                        FrameScopeColors.BorderSubtle
-                                                    }
-                                                ),
+                                                color = Color.Transparent,
                                                 modifier = Modifier
                                                     .minimumInteractiveComponentSize()
                                                     .clip(RoundedCornerShape(10.dp))
@@ -534,8 +522,12 @@ fun PostRecordingCropScreen(
                                                             Icons.AutoMirrored.Rounded.VolumeUp
                                                         },
                                                         contentDescription = "Adjust video volume",
-                                                        tint = if (isVolumeBarOpen) Color.White else FrameScopeColors.SelectionBlue,
-                                                        modifier = Modifier.size(18.dp)
+                                                        tint = if (isVolumeBarOpen) {
+                                                            FrameScopeColors.SelectionBlue
+                                                        } else {
+                                                            FrameScopeColors.TextSecondary
+                                                        },
+                                                        modifier = Modifier.size(20.dp)
                                                     )
                                                 }
                                             }
@@ -543,8 +535,7 @@ fun PostRecordingCropScreen(
 
                                         Surface(
                                             shape = CircleShape,
-                                            color = FrameScopeColors.SelectionBlueTint,
-                                            border = BorderStroke(1.5.dp, FrameScopeColors.SelectionBlue),
+                                            color = Color.Transparent,
                                             modifier = Modifier
                                                 .minimumInteractiveComponentSize()
                                                 .size(44.dp)
@@ -561,7 +552,7 @@ fun PostRecordingCropScreen(
                                                     },
                                                     contentDescription = if (uiState.isPlaying) "Pause" else "Play",
                                                     tint = FrameScopeColors.SelectionBlue,
-                                                    modifier = Modifier.size(22.dp)
+                                                    modifier = Modifier.size(26.dp)
                                                 )
                                             }
                                         }
@@ -573,12 +564,7 @@ fun PostRecordingCropScreen(
                                         ) {
                                             Surface(
                                                 shape = RoundedCornerShape(10.dp),
-                                                color = if (isFullscreenPreviewOpen) {
-                                                    FrameScopeColors.SelectionBlue
-                                                } else {
-                                                    FrameScopeColors.SelectionBlueTint
-                                                },
-                                                border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
+                                                color = Color.Transparent,
                                                 modifier = Modifier
                                                     .minimumInteractiveComponentSize()
                                                     .clip(RoundedCornerShape(10.dp))
@@ -598,12 +584,8 @@ fun PostRecordingCropScreen(
                                                     Icon(
                                                         imageVector = Icons.Rounded.CropFree,
                                                         contentDescription = "Preview export in fullscreen player",
-                                                        tint = if (isFullscreenPreviewOpen) {
-                                                            Color.White
-                                                        } else {
-                                                            FrameScopeColors.SelectionBlue
-                                                        },
-                                                        modifier = Modifier.size(18.dp)
+                                                        tint = FrameScopeColors.SelectionBlue,
+                                                        modifier = Modifier.size(20.dp)
                                                     )
                                                 }
                                             }

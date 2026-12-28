@@ -1118,10 +1118,7 @@ internal fun ProjectMediaViewer(
                     val absSec = abs(doubleTapSeekDisplaySeconds)
                     val secText = formatSkipSecondsLabel(absSec)
                     Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0x33000000))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                        modifier = Modifier.clip(CircleShape)
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
@@ -1163,8 +1160,6 @@ internal fun ProjectMediaViewer(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0x33000000))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
                             .testTag("viewer_vertical_hud")
                     ) {
                         Column(
@@ -1353,15 +1348,6 @@ internal fun ProjectMediaViewer(
                                     ) {
                                         Row(
                                             modifier = Modifier
-                                                .background(
-                                                    color = Color.Black.copy(alpha = 0.42f),
-                                                    shape = RoundedCornerShape(50)
-                                                )
-                                                .border(
-                                                    width = 1.dp,
-                                                    color = Color.White.copy(alpha = 0.28f),
-                                                    shape = RoundedCornerShape(50)
-                                                )
                                                 .padding(horizontal = 11.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -1419,15 +1405,6 @@ internal fun ProjectMediaViewer(
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .background(
-                                                color = Color.Black.copy(alpha = 0.42f),
-                                                shape = RoundedCornerShape(50)
-                                            )
-                                            .border(
-                                                width = 1.dp,
-                                                color = Color.White.copy(alpha = 0.28f),
-                                                shape = RoundedCornerShape(50)
-                                            )
                                             .padding(horizontal = 11.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)

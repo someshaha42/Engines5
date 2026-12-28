@@ -93,25 +93,21 @@ fun NeumorphicIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
-    active: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") active: Boolean = false,
     enabled: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val bgColor = if (active) FrameScopeColors.SelectionBlueTint else FrameScopeColors.ElevatedSurface
-    val borderColor = if (active) FrameScopeColors.SelectionBlue else FrameScopeColors.BorderSubtle
 
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .size(size)
             .clip(CircleShape)
-            .background(bgColor)
-            .border(width = 1.dp, color = borderColor, shape = CircleShape)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
-                indication = ripple(bounded = true),
+                indication = ripple(bounded = false),
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center,
@@ -120,7 +116,7 @@ fun NeumorphicIconButton(
 }
 
 /**
- * Lightweight interactive pill/chip container without BlurMaskFilter shadow overhead.
+ * Lightweight interactive pill/chip container without background fill or border overhead.
  */
 @Composable
 fun NeumorphicInteractiveSurface(
@@ -128,26 +124,17 @@ fun NeumorphicInteractiveSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(16.dp),
     @Suppress("UNUSED_PARAMETER") cornerRadius: Dp = 16.dp,
-    selected: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") selected: Boolean = false,
     enabled: Boolean = true,
     @Suppress("UNUSED_PARAMETER") elevation: Dp = 0.dp,
-    selectedColor: Color = FrameScopeColors.SelectionBlueTint,
-    selectedBorderColor: Color = FrameScopeColors.SelectionBlue,
+    @Suppress("UNUSED_PARAMETER") selectedColor: Color = Color.Transparent,
+    @Suppress("UNUSED_PARAMETER") selectedBorderColor: Color = Color.Transparent,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val bgColor = if (selected) selectedColor else FrameScopeColors.ElevatedSurface
-    val borderColor = if (selected) selectedBorderColor else FrameScopeColors.BorderSubtle
-
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(shape)
-            .background(bgColor)
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = borderColor,
-                shape = shape
-            )
             .clickable(enabled = enabled, onClick = onClick),
         content = content
     )

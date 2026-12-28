@@ -173,8 +173,7 @@ internal fun PostCropVideoTimelineSection(
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = FrameScopeColors.InnerSurface,
-                    border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.45f)),
+                    color = Color.Transparent,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
@@ -217,8 +216,7 @@ internal fun PostCropVideoTimelineSection(
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = FrameScopeColors.InnerSurface,
-                    border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.45f)),
+                    color = Color.Transparent,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
@@ -615,11 +613,7 @@ private fun PostCropAspectRatioTile(
             .clickable(enabled = enabled, onClick = onClick)
             .testTag("aspect_chip_${ratio.name.lowercase()}"),
         shape = shape,
-        color = if (selected) FrameScopeColors.SelectionBlueTint else FrameScopeColors.InnerSurface,
-        border = BorderStroke(
-            width = if (selected) 1.75.dp else 1.dp,
-            color = if (selected) FrameScopeColors.SelectionBlue else FrameScopeColors.BorderSubtle
-        )
+        color = Color.Transparent
     ) {
         Column(
             modifier = Modifier
