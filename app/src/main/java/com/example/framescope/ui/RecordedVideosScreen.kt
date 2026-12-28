@@ -30,14 +30,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +44,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,7 +69,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.framescope.R
-import com.example.framescope.crop.rememberVideoMetadataDetails
 import com.example.framescope.data.RecordedVideo
 import com.example.framescope.ui.components.AeroGlassBackground
 import com.example.framescope.ui.components.NeumorphicGlassCard
@@ -97,104 +93,8 @@ fun RecordedVideosScreen(
     val recordings by viewModel.recordings.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
-    var pendingDelete by remember { mutableStateOf<RecordedVideo?>(null) }
-    var viewingVideoInfo by remember { mutableStateOf<RecordedVideo?>(null) }
-
     LaunchedEffect(Unit) {
         viewModel.refreshRecordings()
-    }
-
-    pendingDelete?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            containerColor = FrameScopeColors.BackgroundSecondary,
-            title = { Text("Delete Video?", color = FrameScopeColors.TextPrimary) },
-            text = {
-                Text(
-                    text = "Remove ${target.fileName} from FrameScope storage?",
-                    color = FrameScopeColors.TextSecondary
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.deleteVideo(target.filePath)
-                        pendingDelete = null
-                    }
-                ) {
-                    Text("Delete", color = FrameScopeColors.RecordRed, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
-                    Text("Cancel", color = FrameScopeColors.TextSecondary)
-                }
-            }
-        )
-    }
-
-    viewingVideoInfo?.let { video ->
-        val metadata = rememberVideoMetadataDetails(
-            context = context,
-            filePathOrUri = video.filePath,
-            fallbackWidth = video.width,
-            fallbackHeight = video.height,
-            fallbackBitrateBps = video.bitrateBps,
-            fallbackSizeBytes = video.sizeBytes
-        )
-
-        AlertDialog(
-            onDismissRequest = { viewingVideoInfo = null },
-            containerColor = FrameScopeColors.BackgroundSecondary,
-            shape = RoundedCornerShape(20.dp),
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = null,
-                        tint = FrameScopeColors.SelectionBlue,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = "Metadata Info",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = FrameScopeColors.TextPrimary
-                    )
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column {
-                        Text("Bitrate", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(metadata.bitrateText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                    }
-                    Column {
-                        Text("Codec", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(metadata.codecText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                    }
-                    Column {
-                        Text("Size", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(metadata.sizeText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                    }
-                    Column {
-                        Text("Resolution", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(metadata.resolutionText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                    }
-                    Column {
-                        Text("Audio Channel", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(metadata.audioChannelText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { viewingVideoInfo = null }) {
-                    Text("Close", color = FrameScopeColors.SelectionBlue, fontWeight = FontWeight.Bold)
-                }
-            }
-        )
     }
 
     AeroGlassBackground {
@@ -274,13 +174,6 @@ fun RecordedVideosScreen(
                                     color = FrameScopeColors.TextPrimary,
                                     textAlign = TextAlign.Center
                                 )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "Recorded screen videos and Crop Tool exported videos will appear here.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = FrameScopeColors.TextSecondary,
-                                    textAlign = TextAlign.Center
-                                )
                             }
                         }
                     }
@@ -298,7 +191,6 @@ fun RecordedVideosScreen(
                                 video = video,
                                 index = index,
                                 onPlay = { onPlayVideo(video.filePath) },
-                                onInfo = { viewingVideoInfo = video },
                                 onShare = {
                                     val shareFile = File(video.filePath)
                                     if (shareFile.exists() && shareFile.length() > 0L) {
@@ -327,7 +219,7 @@ fun RecordedVideosScreen(
                                         }
                                     }
                                 },
-                                onDelete = { pendingDelete = video }
+                                onDelete = { viewModel.deleteVideo(video.filePath) }
                             )
                         }
 
@@ -344,7 +236,6 @@ private fun UniversalVideoItemCard(
     video: RecordedVideo,
     index: Int,
     onPlay: () -> Unit,
-    onInfo: () -> Unit,
     onShare: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit
@@ -460,30 +351,11 @@ private fun UniversalVideoItemCard(
                     )
                 }
 
-                // Info Button + Play Button
+                // Play Button
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Transparent,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .minimumInteractiveComponentSize()
-                            .clip(CircleShape)
-                            .clickable(onClick = onInfo)
-                            .testTag("video_info_button_$index")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = "Video info",
-                                tint = FrameScopeColors.SelectionBlue,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
 
                     Surface(
                         shape = CircleShape,

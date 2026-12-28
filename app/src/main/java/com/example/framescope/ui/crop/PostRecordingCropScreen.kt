@@ -197,18 +197,11 @@ fun PostRecordingCropScreen(
                                         tint = FrameScopeColors.SpecRedText,
                                         modifier = Modifier.size(18.dp)
                                     )
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = errMsg,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = FrameScopeColors.SpecRedText
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.post_recording_crop_error_hint),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = FrameScopeColors.TextSecondary
-                                        )
-                                    }
+                                    Text(
+                                        text = errMsg,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = FrameScopeColors.SpecRedText
+                                    )
                                 }
                             }
                         }

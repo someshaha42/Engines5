@@ -38,14 +38,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.StayCurrentLandscape
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -55,7 +53,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,8 +84,6 @@ import com.example.framescope.encoding.EncodingForegroundService
 import com.example.framescope.encoding.EncodingTab
 import com.example.framescope.encoding.RecordingOrientation
 import com.example.framescope.encoding.RecordingSessionState
-import com.example.framescope.ui.components.FloatingInfoItemRow
-import com.example.framescope.ui.components.FloatingPassThroughInfoContainer
 import com.example.framescope.ui.components.NeumorphicGlassCard
 import com.example.framescope.ui.components.NeumorphicIconButton
 import com.example.framescope.ui.components.SectionCard
@@ -112,7 +107,6 @@ fun HomeScreen(
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
     val recordings by viewModel.recordings.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
-    var showEncodingInfoOverlay by rememberSaveable { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -258,92 +252,59 @@ fun HomeScreen(
         viewModel.refreshRecordings()
     }
 
-    if (sessionState is RecordingSessionState.Error) {
-        val errorMessage = (sessionState as RecordingSessionState.Error).message
-        AlertDialog(
-            onDismissRequest = { viewModel.clearRecordingError() },
-            containerColor = FrameScopeColors.BackgroundSecondary,
-            title = { Text("Recording Error", color = FrameScopeColors.TextPrimary) },
-            text = { Text(errorMessage, color = FrameScopeColors.TextSecondary) },
-            confirmButton = {
-                TextButton(onClick = { viewModel.clearRecordingError() }) {
-                    Text("OK", color = FrameScopeColors.SelectionBlue)
-                }
-            }
-        )
+    LaunchedEffect(sessionState) {
+        val err = (sessionState as? RecordingSessionState.Error)?.message ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(err)
+        viewModel.clearRecordingError()
     }
 
-    FloatingPassThroughInfoContainer(
-        visible = showEncodingInfoOverlay,
-        overlayTestTag = "home_encoding_info_overlay",
-        overlayPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 74.dp, bottom = 14.dp),
-        overlayAlignment = Alignment.Center,
-        maxOverlayHeightFraction = 0.72f,
-        onDismiss = { showEncodingInfoOverlay = false },
-        infoContent = {
-            FloatingInfoItemRow(
-                label = "Codec",
-                value = "${settings.videoCodec.displayName} • ${settings.videoCodec.defaultBitrateMbps} Mbps",
-                statusPositive = true
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState)
+        },
+        topBar = {
+            HomeTopBar(
+                recordingsCount = recordings.size,
+                onOpenRecordedVideos = onOpenRecordedVideos
             )
-            COMMON_SPEC_ITEMS.forEach { spec ->
-                FloatingInfoItemRow(
-                    label = spec.title,
-                    value = spec.value
-                )
-            }
         }
-    ) {
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = {
-                SnackbarHost(hostState = snackbarHostState)
-            },
-            topBar = {
-                HomeTopBar(
-                    recordingsCount = recordings.size,
-                    isInfoOpen = showEncodingInfoOverlay,
-                    onOpenRecordedVideos = onOpenRecordedVideos,
-                    onToggleInfoOverlay = { showEncodingInfoOverlay = !showEncodingInfoOverlay }
-                )
-            }
-        ) { innerPadding ->
-            BoxWithConstraints(
+    ) { innerPadding ->
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            val isWideLayout = maxWidth >= 720.dp
+            val scrollState = rememberScrollState()
+
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val isWideLayout = maxWidth >= 720.dp
-                val scrollState = rememberScrollState()
-
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scrollState)
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .fillMaxWidth()
+                        .widthIn(max = if (isWideLayout) 1040.dp else 600.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = if (isWideLayout) 1040.dp else 600.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        HeroRecordingCard(
-                            sessionState = sessionState,
-                            onRecordClick = ::onRecordButtonClicked
-                        )
+                    HeroRecordingCard(
+                        sessionState = sessionState,
+                        onRecordClick = ::onRecordButtonClicked
+                    )
 
-                        EncoderAndAudioSection(
-                            codec = settings.videoCodec
-                        )
-                        OrientationSection(
-                            selected = settings.orientation,
-                            enabled = controlsEnabled,
-                            onSelect = viewModel::setOrientation
-                        )
-                    }
+                    EncoderAndAudioSection(
+                        codec = settings.videoCodec
+                    )
+                    OrientationSection(
+                        selected = settings.orientation,
+                        enabled = controlsEnabled,
+                        onSelect = viewModel::setOrientation
+                    )
                 }
             }
         }
@@ -364,14 +325,12 @@ private fun EncoderAndAudioSection(
         ) {
             FixedActiveOptionCard(
                 title = codec.shortName,
-                subtitle = "${codec.defaultBitrateMbps} Mbps • Hardware",
                 icon = Icons.Rounded.Videocam,
                 testTag = "encoder_card_h265",
                 modifier = Modifier.weight(1f)
             )
             FixedActiveOptionCard(
                 title = stringResource(R.string.audio_internal),
-                subtitle = "AAC-LC • Stereo",
                 icon = Icons.Rounded.GraphicEq,
                 testTag = "audio_internal_card",
                 modifier = Modifier.weight(1f)
@@ -383,7 +342,6 @@ private fun EncoderAndAudioSection(
 @Composable
 private fun FixedActiveOptionCard(
     title: String,
-    subtitle: String,
     icon: ImageVector,
     testTag: String,
     modifier: Modifier = Modifier
@@ -416,29 +374,16 @@ private fun FixedActiveOptionCard(
                 ActiveCheckBadge()
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = FrameScopeColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 11.sp,
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = FrameScopeColors.SelectionBlue,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = FrameScopeColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -458,9 +403,7 @@ private fun ActiveCheckBadge() {
 @Composable
 private fun HomeTopBar(
     recordingsCount: Int,
-    isInfoOpen: Boolean,
-    onOpenRecordedVideos: () -> Unit,
-    onToggleInfoOverlay: () -> Unit
+    onOpenRecordedVideos: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -527,20 +470,6 @@ private fun HomeTopBar(
                         )
                     }
                 }
-            }
-
-            NeumorphicIconButton(
-                onClick = onToggleInfoOverlay,
-                size = 40.dp,
-                active = isInfoOpen,
-                modifier = Modifier.testTag("home_info_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = if (isInfoOpen) "Hide encoding info" else "Show encoding info",
-                    tint = if (isInfoOpen) FrameScopeColors.SelectionBlue else FrameScopeColors.TextSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
             }
         }
     }

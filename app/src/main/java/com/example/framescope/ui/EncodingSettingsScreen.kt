@@ -63,7 +63,6 @@ import com.example.framescope.ui.theme.FrameScopeColors
 internal data class FixedEncodingSpecItem(
     val title: String,
     val value: String,
-    val subtitle: String? = null,
     val icon: ImageVector
 )
 
@@ -86,7 +85,6 @@ internal val COMMON_SPEC_ITEMS = listOf(
     FixedEncodingSpecItem(
         title = "Color Standard",
         value = "BT.709 (SDR)",
-        subtitle = "Fixed accurate SDR color",
         icon = Icons.Rounded.HdrOn
     ),
     FixedEncodingSpecItem(
@@ -309,13 +307,6 @@ private fun EncodingSpecCard(
                         ),
                         color = FrameScopeColors.TextPrimary
                     )
-                    item.subtitle?.let { sub ->
-                        Text(
-                            text = sub,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = FrameScopeColors.TextSecondary
-                        )
-                    }
                 }
             }
         }

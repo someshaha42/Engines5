@@ -37,8 +37,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -56,18 +54,14 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.BrightnessHigh
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -77,18 +71,10 @@ import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -133,7 +119,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -159,7 +144,6 @@ import com.example.framescope.crop.CropMediaType
 import com.example.framescope.crop.CropProjectRecord
 import com.example.framescope.crop.NormalizedCropRect
 import com.example.framescope.crop.computeEffectiveSourceCropRect
-import com.example.framescope.crop.rememberVideoMetadataDetails
 import com.example.framescope.ui.theme.FrameScopeColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -199,7 +183,7 @@ private val ViewerFloatingTextShadow = Shadow.None
 private const val VIEWER_PREFS_NAME = "framescope_viewer_prefs"
 private const val KEY_SKIP_SECONDS = "double_tap_skip_seconds"
 
-@OptIn(UnstableApi::class, ExperimentalLayoutApi::class)
+@OptIn(UnstableApi::class)
 @Composable
 internal fun ProjectMediaViewer(
     project: CropProjectRecord,
@@ -285,18 +269,12 @@ internal fun ProjectMediaViewer(
     var playbackSpeed by rememberSaveable(project.id) { mutableFloatStateOf(1f) }
     var isLooping by rememberSaveable(project.id) { mutableStateOf(false) }
 
-    // Overflow & Dialog states
+    // Overflow menu state
     var showMoreMenu by remember { mutableStateOf(false) }
-    var showSpeedDialog by remember { mutableStateOf(false) }
-    var showSkipDialog by remember { mutableStateOf(false) }
-    var showInfoDialog by remember { mutableStateOf(false) }
 
     BackHandler {
         when {
             showMoreMenu -> showMoreMenu = false
-            showSpeedDialog -> showSpeedDialog = false
-            showSkipDialog -> showSkipDialog = false
-            showInfoDialog -> showInfoDialog = false
             !isExportingForShare -> onBack()
         }
     }
@@ -462,19 +440,13 @@ internal fun ProjectMediaViewer(
         isPlaying,
         isScrubbing,
         showMoreMenu,
-        showSpeedDialog,
-        showSkipDialog,
-        showInfoDialog,
         controlsInteractionNonce
     ) {
         if (controlsVisible &&
             project.mediaType == CropMediaType.VIDEO &&
             isPlaying &&
             !isScrubbing &&
-            !showMoreMenu &&
-            !showSpeedDialog &&
-            !showSkipDialog &&
-            !showInfoDialog
+            !showMoreMenu
         ) {
             delay(3200L)
             controlsVisible = false
@@ -1291,41 +1263,12 @@ internal fun ProjectMediaViewer(
                                 )
                             }
 
-                            // Bottom Quick Row: Transparent floating Skip chip on left + Transparent floating Rotate icon on right
+                            // Bottom Quick Row: Transparent floating Exit pill + Rotate icon on right
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.End
                             ) {
-                                FloatingViewerPill(
-                                    onClick = {
-                                        showSkipDialog = true
-                                        controlsInteractionNonce++
-                                    },
-                                    modifier = Modifier.testTag("viewer_skip_config_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Timer,
-                                            contentDescription = "Configure skip seconds",
-                                            tint = GoogleFilesAccentBlue,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                        Text(
-                                            text = "Skip ${formatSkipSecondsLabel(skipSeconds)}",
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = FontWeight.Medium,
-                                                fontSize = 12.sp,
-                                                shadow = ViewerFloatingTextShadow
-                                            ),
-                                            color = Color.White
-                                        )
-                                    }
-                                }
 
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1554,304 +1497,10 @@ internal fun ProjectMediaViewer(
                                 modifier = Modifier.size(22.dp)
                             )
                         }
-
-                        FloatingViewerIconButton(
-                            onClick = {
-                                showInfoDialog = true
-                                controlsInteractionNonce++
-                            },
-                            modifier = Modifier.testTag("viewer_info_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = "Media info",
-                                tint = if (showInfoDialog) GoogleFilesAccentBlue else Color.White,
-                                modifier = Modifier.size(23.dp)
-                            )
-                        }
                     }
                 }
             }
 
-
-            // Double-Tap Skip Seconds Preset & Custom Dialog (2s, 5s, 10s, 20s, Custom)
-            if (showSkipDialog) {
-                val presets = listOf(2f, 5f, 10f, 20f)
-                val isPreset = presets.any { abs(it - skipSeconds) < 0.01f }
-                var useCustomInput by remember { mutableStateOf(!isPreset) }
-                var customInputText by remember {
-                    mutableStateOf(
-                        if (skipSeconds % 1f == 0f) {
-                            skipSeconds.toInt().toString()
-                        } else {
-                            String.format(Locale.US, "%.1f", skipSeconds)
-                        }
-                    )
-                }
-                var customErrorText by remember { mutableStateOf<String?>(null) }
-
-                AlertDialog(
-                    onDismissRequest = { showSkipDialog = false },
-                    containerColor = GoogleFilesSurface,
-                    title = {
-                        Text(
-                            text = "Double-tap skip interval",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White
-                        )
-                    },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                text = "Choose how many seconds to jump when double-tapping left or right.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.74f)
-                            )
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                presets.forEach { presetSec ->
-                                    val selected = !useCustomInput && abs(presetSec - skipSeconds) < 0.01f
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = {
-                                            useCustomInput = false
-                                            customErrorText = null
-                                            skipSeconds = presetSec
-                                            prefs.edit().putFloat(KEY_SKIP_SECONDS, presetSec).apply()
-                                            showSkipDialog = false
-                                            controlsInteractionNonce++
-                                        },
-                                        label = {
-                                            Text(formatSkipSecondsLabel(presetSec))
-                                        },
-                                        leadingIcon = if (selected) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        } else null,
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            containerColor = GoogleFilesSurfaceAlt,
-                                            labelColor = Color.White,
-                                            selectedContainerColor = GoogleFilesAccentBlue.copy(alpha = 0.24f),
-                                            selectedLabelColor = GoogleFilesAccentBlue,
-                                            selectedLeadingIconColor = GoogleFilesAccentBlue
-                                        ),
-                                        modifier = Modifier.testTag("viewer_skip_preset_${presetSec.toInt()}")
-                                    )
-                                }
-
-                                FilterChip(
-                                    selected = useCustomInput,
-                                    onClick = {
-                                        useCustomInput = true
-                                        customErrorText = null
-                                    },
-                                    label = { Text("Custom") },
-                                    leadingIcon = if (useCustomInput) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    } else null,
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = GoogleFilesSurfaceAlt,
-                                        labelColor = Color.White,
-                                        selectedContainerColor = GoogleFilesAccentBlue.copy(alpha = 0.24f),
-                                        selectedLabelColor = GoogleFilesAccentBlue,
-                                        selectedLeadingIconColor = GoogleFilesAccentBlue
-                                    ),
-                                    modifier = Modifier.testTag("viewer_skip_preset_custom")
-                                )
-                            }
-
-                            if (useCustomInput) {
-                                OutlinedTextField(
-                                    value = customInputText,
-                                    onValueChange = { raw ->
-                                        customInputText = raw.filter { it.isDigit() || it == '.' }
-                                        customErrorText = null
-                                    },
-                                    label = { Text("Seconds (0.5 - 300)") },
-                                    suffix = { Text("s", color = Color.White.copy(alpha = 0.7f)) },
-                                    singleLine = true,
-                                    isError = customErrorText != null,
-                                    supportingText = customErrorText?.let { err ->
-                                        { Text(err, color = FrameScopeColors.SpecRedText) }
-                                    },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = Color.White,
-                                        unfocusedTextColor = Color.White,
-                                        focusedBorderColor = GoogleFilesAccentBlue,
-                                        unfocusedBorderColor = Color.White.copy(alpha = 0.35f),
-                                        focusedLabelColor = GoogleFilesAccentBlue,
-                                        unfocusedLabelColor = Color.White.copy(alpha = 0.7f)
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("viewer_skip_custom_input")
-                                )
-                            }
-                        }
-                    },
-                    confirmButton = {
-                        if (useCustomInput) {
-                            TextButton(
-                                onClick = {
-                                    val parsed = customInputText.toFloatOrNull()
-                                    if (parsed == null || parsed < 0.5f || parsed > 300f) {
-                                        customErrorText = "Enter a value between 0.5 and 300 seconds."
-                                    } else {
-                                        skipSeconds = parsed
-                                        prefs.edit().putFloat(KEY_SKIP_SECONDS, parsed).apply()
-                                        showSkipDialog = false
-                                        controlsInteractionNonce++
-                                    }
-                                },
-                                modifier = Modifier.testTag("viewer_skip_custom_apply")
-                            ) {
-                                Text("Apply", color = GoogleFilesAccentBlue)
-                            }
-                        } else {
-                            TextButton(onClick = { showSkipDialog = false }) {
-                                Text("Close", color = GoogleFilesAccentBlue)
-                            }
-                        }
-                    },
-                    dismissButton = {
-                        if (useCustomInput) {
-                            TextButton(onClick = { showSkipDialog = false }) {
-                                Text("Cancel", color = Color.White.copy(alpha = 0.78f))
-                            }
-                        }
-                    }
-                )
-            }
-
-            // Files by Google Playback Speed Picker Dialog
-            if (showSpeedDialog) {
-                val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                AlertDialog(
-                    onDismissRequest = { showSpeedDialog = false },
-                    containerColor = GoogleFilesSurface,
-                    title = {
-                        Text(
-                            text = "Playback speed",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White
-                        )
-                    },
-                    text = {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            speeds.forEach { spd ->
-                                val selected = abs(spd - playbackSpeed) < 0.01f
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = {
-                                        playbackSpeed = spd
-                                        showSpeedDialog = false
-                                        controlsInteractionNonce++
-                                    },
-                                    label = { Text(formatSpeedLabel(spd)) },
-                                    leadingIcon = if (selected) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    } else null,
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = GoogleFilesSurfaceAlt,
-                                        labelColor = Color.White,
-                                        selectedContainerColor = GoogleFilesAccentBlue.copy(alpha = 0.24f),
-                                        selectedLabelColor = GoogleFilesAccentBlue,
-                                        selectedLeadingIconColor = GoogleFilesAccentBlue
-                                    )
-                                )
-                            }
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showSpeedDialog = false }) {
-                            Text("Close", color = GoogleFilesAccentBlue)
-                        }
-                    }
-                )
-            }
-
-            // Media Metadata Dialog
-            if (showInfoDialog) {
-                val targetPathOrUri = remember(project, resolvedUri) {
-                    project.exportedFilePath?.takeIf { File(it).exists() }
-                        ?: project.localCopyPath?.takeIf { File(it).exists() }
-                        ?: resolvedUri?.toString()
-                        ?: project.sourceUriString
-                }
-                val (fallbackW, fallbackH) = activeSourceDims
-                val metadata = rememberVideoMetadataDetails(
-                    context = context,
-                    filePathOrUri = targetPathOrUri,
-                    fallbackWidth = fallbackW,
-                    fallbackHeight = fallbackH,
-                    isImage = project.mediaType != CropMediaType.VIDEO
-                )
-
-                AlertDialog(
-                    onDismissRequest = { showInfoDialog = false },
-                    containerColor = GoogleFilesSurface,
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.border(1.dp, ViewerGlassRimTop, RoundedCornerShape(20.dp)),
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = null,
-                                tint = GoogleFilesAccentBlue,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = "Metadata Info",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
-                            )
-                        }
-                    },
-                    text = {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ViewerInfoItemRow("Bitrate", metadata.bitrateText)
-                            ViewerInfoItemRow("Codec", metadata.codecText)
-                            ViewerInfoItemRow("Size", metadata.sizeText)
-                            ViewerInfoItemRow("Resolution", metadata.resolutionText)
-                            ViewerInfoItemRow("Audio Channel", metadata.audioChannelText)
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showInfoDialog = false }) {
-                            Text("OK", color = GoogleFilesAccentBlue, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                )
-            }
 
             // Export Progress Overlay when sharing an unexported project draft
             if (isExportingForShare) {
@@ -2255,21 +1904,5 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
-}
-
-@Composable
-private fun ViewerInfoItemRow(label: String, value: String) {
-    Column {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            color = Color.White.copy(alpha = 0.6f)
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-            color = Color.White
-        )
-    }
 }
 
