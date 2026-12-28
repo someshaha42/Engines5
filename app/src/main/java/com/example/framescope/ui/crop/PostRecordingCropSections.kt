@@ -20,6 +20,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Crop169
+import androidx.compose.material.icons.rounded.Crop32
+import androidx.compose.material.icons.rounded.Crop54
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.CropPortrait
+import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -42,12 +49,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
@@ -647,63 +653,21 @@ private fun PostCropAspectRatioGlyph(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val strokePx = 1.6.dp.toPx()
-        val pad = 2.dp.toPx()
-        val availW = (size.width - pad * 2f).coerceAtLeast(4f)
-        val availH = (size.height - pad * 2f).coerceAtLeast(4f)
-
-        when (ratio) {
-            CropAspectRatio.FREE -> {
-                val l = pad
-                val t = pad
-                val r = size.width - pad
-                val b = size.height - pad
-                val seg = availW * 0.3f
-                drawLine(tint, Offset(l, t + seg), Offset(l, t), strokePx, StrokeCap.Round)
-                drawLine(tint, Offset(l, t), Offset(l + seg, t), strokePx, StrokeCap.Round)
-                drawLine(tint, Offset(r - seg, t), Offset(r, t), strokePx, StrokeCap.Round)
-                drawLine(tint, Offset(r, t), Offset(r, t + seg), strokePx, StrokeCap.Round)
-                drawLine(tint, Offset(l, b - seg), Offset(l, b), strokePx, StrokeCap.Round)
-                drawLine(tint, Offset(l, b), Offset(l + seg, b), strokePx, StrokeCap.Round)
-                drawLine(tint, Offset(r - seg, b), Offset(r, b), strokePx, StrokeCap.Round)
-                drawLine(tint, Offset(r, b), Offset(r, b - seg), strokePx, StrokeCap.Round)
-            }
-
-            CropAspectRatio.CUSTOM -> {
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(pad, pad),
-                    size = Size(availW, availH),
-                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                    style = Stroke(width = strokePx)
-                )
-                val cx = size.width * 0.5f
-                val cy = size.height * 0.5f
-                val cross = 2.8.dp.toPx()
-                drawLine(tint, Offset(cx - cross, cy), Offset(cx + cross, cy), strokePx, StrokeCap.Round)
-                drawLine(tint, Offset(cx, cy - cross), Offset(cx, cy + cross), strokePx, StrokeCap.Round)
-            }
-
-            else -> {
-                val target = ratio.ratio ?: 1f
-                val (rw, rh) = if (target >= 1f) {
-                    availW to (availW / target).coerceAtLeast(5f)
-                } else {
-                    (availH * target).coerceAtLeast(5f) to availH
-                }
-                val l = (size.width - rw) * 0.5f
-                val t = (size.height - rh) * 0.5f
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(l, t),
-                    size = Size(rw, rh),
-                    cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
-                    style = Stroke(width = strokePx)
-                )
-            }
-        }
+    val (imageVector, rotationDegrees) = when (ratio) {
+        CropAspectRatio.FREE -> Icons.Rounded.CropFree to 0f
+        CropAspectRatio.RATIO_9_16 -> Icons.Rounded.CropPortrait to 0f
+        CropAspectRatio.RATIO_16_9 -> Icons.Rounded.Crop169 to 0f
+        CropAspectRatio.RATIO_4_5 -> Icons.Rounded.Crop54 to 90f
+        CropAspectRatio.RATIO_1_1 -> Icons.Rounded.CropSquare to 0f
+        CropAspectRatio.RATIO_2_3 -> Icons.Rounded.Crop32 to 90f
+        CropAspectRatio.CUSTOM -> Icons.Rounded.AspectRatio to 0f
     }
+    Icon(
+        imageVector = imageVector,
+        contentDescription = null,
+        tint = tint,
+        modifier = modifier.rotate(rotationDegrees)
+    )
 }
 
 @Composable

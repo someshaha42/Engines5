@@ -673,7 +673,7 @@ class EncodingForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val dotRes = if (paused) R.drawable.bg_notif_dot_paused else R.drawable.bg_notif_dot_recording
+        val dotRes = if (paused) android.R.drawable.presence_away else android.R.drawable.presence_busy
         val activeTextColor = 0xFFFFFFFF.toInt()
         val mutedTextColor = 0x80FFFFFF.toInt()
 

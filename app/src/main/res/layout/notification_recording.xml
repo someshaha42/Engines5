@@ -15,10 +15,10 @@
 
         <ImageView
             android:id="@+id/notif_status_dot"
-            android:layout_width="10dp"
-            android:layout_height="10dp"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
             android:contentDescription="@null"
-            android:src="@drawable/bg_notif_dot_recording" />
+            android:src="@android:drawable/presence_busy" />
 
         <TextView
             android:id="@+id/notif_status_label"

@@ -9,10 +9,10 @@
 
     <ImageView
         android:id="@+id/notif_compact_dot"
-        android:layout_width="9dp"
-        android:layout_height="9dp"
+        android:layout_width="11dp"
+        android:layout_height="11dp"
         android:contentDescription="@null"
-        android:src="@drawable/bg_notif_dot_recording" />
+        android:src="@android:drawable/presence_busy" />
 
     <TextView
         android:id="@+id/notif_compact_timer"
