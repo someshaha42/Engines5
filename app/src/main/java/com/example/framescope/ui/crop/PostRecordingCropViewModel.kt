@@ -143,9 +143,11 @@ class PostRecordingCropViewModel(
     }
 
     private fun resolveInspectionUri(): Uri {
-        val originalFile = File(originalFilePath)
-        if (originalFile.exists() && originalFile.length() > 0L) {
-            return Uri.fromFile(originalFile)
+        if (originalFilePath.isNotBlank()) {
+            val originalFile = File(originalFilePath)
+            if (originalFile.exists() && originalFile.length() > 0L) {
+                return Uri.fromFile(originalFile)
+            }
         }
         return Uri.parse(recordingUriString)
     }
@@ -370,9 +372,13 @@ class PostRecordingCropViewModel(
     fun buildLivePreviewProjectRecord(): CropProjectRecord? {
         val state = _uiState.value
         val media = state.media ?: return null
-        val file = File(originalFilePath)
-        val uriString = if (file.exists() && file.length() > 0L) {
-            Uri.fromFile(file).toString()
+        val uriString = if (originalFilePath.isNotBlank()) {
+            val file = File(originalFilePath)
+            if (file.exists() && file.length() > 0L) {
+                Uri.fromFile(file).toString()
+            } else {
+                recordingUriString
+            }
         } else {
             recordingUriString
         }
@@ -416,8 +422,11 @@ class PostRecordingCropViewModel(
         viewModelScope.launch {
             var destinationFile: File? = null
             try {
-                val originalFile = File(originalFilePath)
-                destinationFile = createDistinctDestinationFile(originalFile)
+                val originalFile = originalFilePath.takeIf { it.isNotBlank() }?.let { File(it) }
+                val sourceBaseName = originalFile?.nameWithoutExtension
+                    ?.takeIf { it.isNotBlank() }
+                    ?: media.displayName.substringBeforeLast('.').ifBlank { "FrameScope" }
+                destinationFile = createDistinctDestinationFile(originalFile, sourceBaseName)
 
                 val targetBitrateBps = resolvePreservedBitrateBps(media, current.outputWidth, current.outputHeight)
                 val formatOption = media.videoExportOptions.firstOrNull() ?: VideoExportFormatOption(
@@ -459,11 +468,17 @@ class PostRecordingCropViewModel(
                     is CropExportState.Success -> {
                         val savedFile = File(result.outputPath)
                         if (savedFile.exists() && savedFile.length() > 0L) {
+                            val outputRef = result.galleryUriString ?: savedFile.absolutePath
+                            if (result.savedToGallery) {
+                                withContext(Dispatchers.IO) {
+                                    runCatching { savedFile.delete() }
+                                }
+                            }
                             EncodingForegroundService.cancelCropReadyNotification(appContext)
                             RecordingSessionManager.markCropSessionCompleted(sessionId)
-                            RecordingSessionManager.markCompleted(savedFile.absolutePath)
+                            RecordingSessionManager.markCompleted(outputRef)
                             _uiState.update {
-                                it.copy(saveState = PostRecordingSaveState.Saved(savedFile.absolutePath))
+                                it.copy(saveState = PostRecordingSaveState.Saved(outputRef))
                             }
                         } else {
                             runCatching { destinationFile.delete() }
@@ -511,13 +526,13 @@ class PostRecordingCropViewModel(
         }
     }
 
-    private fun createDistinctDestinationFile(originalFile: File): File {
-        var candidate = recordingsRepository.createNewCropOutputFile(originalFile.nameWithoutExtension)
-        if (candidate.absolutePath == originalFile.absolutePath) {
+    private fun createDistinctDestinationFile(originalFile: File?, sourceBaseName: String): File {
+        var candidate = recordingsRepository.createNewCropOutputFile(sourceBaseName)
+        if (originalFile != null && candidate.absolutePath == originalFile.absolutePath) {
             val stamp = System.currentTimeMillis()
             candidate = File(
                 recordingsRepository.getCropExportsDirectory(),
-                "${originalFile.nameWithoutExtension}_crop_$stamp.mp4"
+                "${sourceBaseName}_crop_$stamp.mp4"
             )
         }
         return candidate

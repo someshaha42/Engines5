@@ -15,13 +15,10 @@ import com.example.framescope.FrameScopeApplication
 import com.example.framescope.ui.EncodingSettingsScreen
 import com.example.framescope.ui.HomeScreen
 import com.example.framescope.ui.HomeViewModel
-import com.example.framescope.ui.RecordedVideosScreen
-import com.example.framescope.ui.VideoPlayerScreen
 import com.example.framescope.ui.components.AeroGlassBackground
 import com.example.framescope.ui.crop.PostRecordingCropScreen
 import com.example.framescope.ui.crop.PostRecordingCropViewModel
 import kotlinx.serialization.Serializable
-import java.io.File
 import java.util.UUID
 
 @Serializable
@@ -29,12 +26,6 @@ data object HomeRoute
 
 @Serializable
 data object EncodingSettingsRoute
-
-@Serializable
-data object RecordedVideosRoute
-
-@Serializable
-data class VideoPlayerRoute(val filePath: String)
 
 @Serializable
 data class PostRecordingCropRoute(
@@ -54,13 +45,12 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
         )
     )
 
-    val openCropEditor: (String) -> Unit = { filePath ->
-        val uriString = Uri.fromFile(File(filePath)).toString()
+    val openGalleryVideoInCrop: (Uri) -> Unit = { uri ->
         navController.navigate(
             PostRecordingCropRoute(
-                sessionId = "manual_${UUID.randomUUID()}",
-                recordingUri = uriString,
-                filePath = filePath
+                sessionId = "gallery_${UUID.randomUUID()}",
+                recordingUri = uri.toString(),
+                filePath = ""
             )
         )
     }
@@ -79,7 +69,7 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
                     HomeScreen(
                         viewModel = homeViewModel,
                         onOpenSettings = { navController.navigate(EncodingSettingsRoute) },
-                        onOpenRecordedVideos = { navController.navigate(RecordedVideosRoute) }
+                        onCropGalleryVideo = openGalleryVideoInCrop
                     )
                 }
             }
@@ -101,14 +91,10 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
                 viewModel = cropViewModel,
                 onBack = { navController.popBackStack() },
                 onSaved = {
-                    homeViewModel.refreshRecordings()
-                    val popped = navController.popBackStack(RecordedVideosRoute, inclusive = false)
+                    val popped = navController.popBackStack(HomeRoute, inclusive = false)
                     if (!popped) {
                         navController.navigate(HomeRoute) {
                             popUpTo(0) { inclusive = true }
-                            launchSingleTop = true
-                        }
-                        navController.navigate(RecordedVideosRoute) {
                             launchSingleTop = true
                         }
                     }
@@ -120,26 +106,6 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
             EncodingSettingsScreen(
                 viewModel = homeViewModel,
                 onBack = { navController.popBackStack() }
-            )
-        }
-
-        composable<RecordedVideosRoute> {
-            RecordedVideosScreen(
-                viewModel = homeViewModel,
-                onBack = { navController.popBackStack() },
-                onPlayVideo = { filePath ->
-                    navController.navigate(VideoPlayerRoute(filePath = filePath))
-                },
-                onCropVideo = openCropEditor
-            )
-        }
-
-        composable<VideoPlayerRoute> { backStackEntry ->
-            val route = backStackEntry.toRoute<VideoPlayerRoute>()
-            VideoPlayerScreen(
-                filePath = route.filePath,
-                onBack = { navController.popBackStack() },
-                onOpenInCrop = openCropEditor
             )
         }
     }

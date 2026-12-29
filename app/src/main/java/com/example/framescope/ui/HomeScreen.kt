@@ -7,10 +7,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.view.Display
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -114,16 +116,23 @@ import java.util.UUID
 fun HomeScreen(
     viewModel: HomeViewModel,
     onOpenSettings: () -> Unit,
-    onOpenRecordedVideos: () -> Unit
+    onCropGalleryVideo: (Uri) -> Unit
 ) {
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
-    val recordings by viewModel.recordings.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+
+    val galleryVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onCropGalleryVideo(uri)
+        }
+    }
 
     val configuration = LocalConfiguration.current
     val displayInfo = remember(context, configuration) { readDisplayMetrics(context) }
@@ -296,8 +305,11 @@ fun HomeScreen(
         },
         topBar = {
             HomeTopBar(
-                recordingsCount = recordings.size,
-                onOpenRecordedVideos = onOpenRecordedVideos
+                onOpenGalleryVideos = {
+                    galleryVideoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                    )
+                }
             )
         }
     ) { innerPadding ->
@@ -455,8 +467,7 @@ private fun ActiveCheckBadge() {
 
 @Composable
 private fun HomeTopBar(
-    recordingsCount: Int,
-    onOpenRecordedVideos: () -> Unit
+    onOpenGalleryVideos: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -486,44 +497,17 @@ private fun HomeTopBar(
             modifier = Modifier.weight(1f)
         )
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        NeumorphicIconButton(
+            onClick = onOpenGalleryVideos,
+            size = 40.dp,
+            modifier = Modifier.testTag("topbar_videos_button")
         ) {
-            Box(contentAlignment = Alignment.TopEnd) {
-                NeumorphicIconButton(
-                    onClick = onOpenRecordedVideos,
-                    size = 40.dp,
-                    modifier = Modifier.testTag("topbar_videos_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.VideoLibrary,
-                        contentDescription = "Open recorded videos",
-                        tint = FrameScopeColors.TextSecondary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                if (recordingsCount > 0) {
-                    Box(
-                        modifier = Modifier
-                            .offset(x = 2.dp, y = (-2).dp)
-                            .clip(CircleShape)
-                            .background(FrameScopeColors.SelectionBlue)
-                            .border(1.5.dp, FrameScopeColors.Background, CircleShape)
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = recordingsCount.toString(),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = Color.White
-                        )
-                    }
-                }
-            }
+            Icon(
+                imageVector = Icons.Rounded.VideoLibrary,
+                contentDescription = "Pick video from gallery to crop",
+                tint = FrameScopeColors.TextSecondary,
+                modifier = Modifier.size(19.dp)
+            )
         }
     }
 }

@@ -28,6 +28,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import com.example.framescope.MainActivity
 import com.example.framescope.R
+import com.example.framescope.data.RecordingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -623,6 +624,10 @@ class EncodingForegroundService : Service() {
             if (fatalError == null && completedPath != null) {
                 val outFile = File(completedPath)
                 if (outFile.exists() && outFile.length() > 0L && hasSamples) {
+                    val savedToGallery = RecordingsRepository(applicationContext).exportToMediaStore(completedPath)
+                    if (savedToGallery) {
+                        runCatching { outFile.delete() }
+                    }
                     RecordingSessionManager.markCompleted(completedPath)
                     RecordingSessionManager.updateState(RecordingSessionState.Idle)
                 } else {
