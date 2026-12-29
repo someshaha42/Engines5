@@ -18,6 +18,7 @@ enum class EncodingTab(
 }
 
 object EncodingSpec {
+    const val DEFAULT_BITRATE_MBPS = 30
     const val AUDIO_MIME = MediaFormat.MIMETYPE_AUDIO_AAC
     const val AUDIO_SAMPLE_RATE = 48_000
     const val AUDIO_CHANNEL_COUNT = 1

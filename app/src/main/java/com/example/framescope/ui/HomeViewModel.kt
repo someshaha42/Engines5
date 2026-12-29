@@ -113,6 +113,12 @@ class HomeViewModel(
         }
     }
 
+    fun setBitrateMbps(mbps: Int) {
+        viewModelScope.launch {
+            settingsRepository.setBitrateMbps(mbps)
+        }
+    }
+
     fun clearStatusMessage() {
         _statusMessage.value = null
     }

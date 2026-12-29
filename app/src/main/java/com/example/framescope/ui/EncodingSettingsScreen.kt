@@ -69,8 +69,13 @@ internal data class FixedEncodingSpecItem(
 internal val COMMON_SPEC_ITEMS = listOf(
     FixedEncodingSpecItem(
         title = "Bitrate Mode",
-        value = "CBR (Constant Bitrate)",
+        value = "CBR • 30 Mbps",
         icon = Icons.Rounded.Tune
+    ),
+    FixedEncodingSpecItem(
+        title = "Bitrate (Start / Peak / Max)",
+        value = "30 Mbps",
+        icon = Icons.Rounded.Speed
     ),
     FixedEncodingSpecItem(
         title = "Color Depth",
@@ -190,11 +195,13 @@ fun EncodingSettingsScreen(
                 ) {
                     ActiveCodecHeaderCard(
                         codec = settings.videoCodec,
-                        bitrateMbps = settings.videoCodec.defaultBitrateMbps
+                        bitrateMbps = settings.bitrateMbps
                     )
 
                     COMMON_SPEC_ITEMS.forEach { spec ->
                         val resolvedSpec = when (spec.title) {
+                            "Bitrate Mode" -> spec.copy(value = "CBR • ${settings.bitrateMbps} Mbps")
+                            "Bitrate (Start / Peak / Max)" -> spec.copy(value = "${settings.bitrateMbps} Mbps")
                             "I-Frame Interval" -> spec.copy(value = "${settings.iFrameIntervalSeconds} seconds")
                             "Keyframe Interval" -> spec.copy(value = "${settings.keyframeIntervalSeconds} seconds")
                             "IDR Interval" -> spec.copy(value = "${settings.idrIntervalSeconds} seconds")

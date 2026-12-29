@@ -83,6 +83,13 @@ class NativeVideoEncoder(
             inputSurface = surface
             codec = mediaCodec
             mediaCodec.start()
+            runCatching {
+                mediaCodec.setParameters(
+                    Bundle().apply {
+                        putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, configuredBitrateBps)
+                    }
+                )
+            }
             scheduleSyncFrameIfNeeded(mediaCodec, handler)
         } catch (t: Throwable) {
             runCatching { mediaCodec?.stop() }

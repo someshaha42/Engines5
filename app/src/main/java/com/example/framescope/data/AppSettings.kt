@@ -28,7 +28,7 @@ data class AppSettings(
     val orientation: RecordingOrientation = RecordingOrientation.PORTRAIT,
     val audioSource: AudioSourceMode = AudioSourceMode.INTERNAL_AUDIO,
     val videoCodec: EncodingTab = EncodingTab.H265,
-    val bitrateMbps: Int = EncodingTab.H265.defaultBitrateMbps,
+    val bitrateMbps: Int = EncodingSpec.DEFAULT_BITRATE_MBPS,
     val showRegionBorder: Boolean = false,
     val regionBounds: RegionBounds = RegionBounds(),
     val keepScreenAwake: Boolean = false,
@@ -43,7 +43,7 @@ data class AppSettings(
     val landscapeAspectHeight: Int = EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_HEIGHT
 ) {
     val effectiveBitrateBps: Int
-        get() = videoCodec.defaultBitrateMbps * 1_000_000
+        get() = bitrateMbps.coerceAtLeast(1) * 1_000_000
 
     fun activeAspectRatio(): Pair<Int, Int> {
         return when (orientation) {

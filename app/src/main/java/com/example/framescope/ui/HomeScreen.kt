@@ -341,7 +341,8 @@ fun HomeScreen(
                         onUpdateBFrames = viewModel::setBFrames,
                         onUpdateFrameIntervalMs = viewModel::setFrameIntervalMs,
                         onUpdatePortraitAspectRatio = viewModel::setPortraitAspectRatio,
-                        onUpdateLandscapeAspectRatio = viewModel::setLandscapeAspectRatio
+                        onUpdateLandscapeAspectRatio = viewModel::setLandscapeAspectRatio,
+                        onUpdateBitrateMbps = viewModel::setBitrateMbps
                     )
                 }
             }
@@ -650,7 +651,8 @@ private enum class EditableEncodingParam(
     I_FRAME("I-Frame Interval", "seconds", 1, "i_frame_interval"),
     KEYFRAME("Keyframe Interval", "seconds", 1, "keyframe_interval"),
     IDR("IDR Interval", "seconds", 1, "idr_interval"),
-    B_FRAMES("B-Frames", "", 0, "b_frames")
+    B_FRAMES("B-Frames", "", 0, "b_frames"),
+    BITRATE("Bitrate (Start / Peak / Max)", "Mbps", 1, "bitrate_mbps")
 }
 
 private enum class EditableCaptureParam(
@@ -672,7 +674,8 @@ private fun EncodingParametersSection(
     onUpdateBFrames: (Int) -> Unit,
     onUpdateFrameIntervalMs: (Float) -> Unit,
     onUpdatePortraitAspectRatio: (Int, Int) -> Unit,
-    onUpdateLandscapeAspectRatio: (Int, Int) -> Unit
+    onUpdateLandscapeAspectRatio: (Int, Int) -> Unit,
+    onUpdateBitrateMbps: (Int) -> Unit
 ) {
     var editingParam by remember { mutableStateOf<EditableEncodingParam?>(null) }
     var editingCaptureParam by remember { mutableStateOf<EditableCaptureParam?>(null) }
@@ -770,6 +773,17 @@ private fun EncodingParametersSection(
                 thickness = 0.5.dp,
                 color = FrameScopeColors.BorderSubtle
             )
+            CompactEditableParamRow(
+                label = EditableEncodingParam.BITRATE.label,
+                valueText = "${settings.bitrateMbps} Mbps",
+                enabled = enabled,
+                editTestTag = "edit_bitrate_mbps_button",
+                onEditClick = { editingParam = EditableEncodingParam.BITRATE }
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = FrameScopeColors.BorderSubtle
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -789,9 +803,10 @@ private fun EncodingParametersSection(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "CBR Constant Bitrate",
+                    text = "CBR • ${settings.bitrateMbps} Mbps",
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 13.sp,
+                        fontFeatureSettings = "tnum",
                         fontWeight = FontWeight.SemiBold
                     ),
                     color = FrameScopeColors.SelectionBlue,
@@ -808,12 +823,14 @@ private fun EncodingParametersSection(
             EditableEncodingParam.KEYFRAME -> settings.keyframeIntervalSeconds
             EditableEncodingParam.IDR -> settings.idrIntervalSeconds
             EditableEncodingParam.B_FRAMES -> settings.bFrames
+            EditableEncodingParam.BITRATE -> settings.bitrateMbps
         }
         val onValueChange: (Int) -> Unit = when (param) {
             EditableEncodingParam.I_FRAME -> onUpdateIFrameInterval
             EditableEncodingParam.KEYFRAME -> onUpdateKeyframeInterval
             EditableEncodingParam.IDR -> onUpdateIdrInterval
             EditableEncodingParam.B_FRAMES -> onUpdateBFrames
+            EditableEncodingParam.BITRATE -> onUpdateBitrateMbps
         }
         EncodingParamEditDialog(
             param = param,
