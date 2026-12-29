@@ -1,22 +1,17 @@
 package com.example.framescope.ui.navigation
 
+import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.framescope.FrameScopeApplication
-import com.example.framescope.encoding.RecordingSessionManager
 import com.example.framescope.ui.EncodingSettingsScreen
 import com.example.framescope.ui.HomeScreen
 import com.example.framescope.ui.HomeViewModel
@@ -26,6 +21,8 @@ import com.example.framescope.ui.components.AeroGlassBackground
 import com.example.framescope.ui.crop.PostRecordingCropScreen
 import com.example.framescope.ui.crop.PostRecordingCropViewModel
 import kotlinx.serialization.Serializable
+import java.io.File
+import java.util.UUID
 
 @Serializable
 data object HomeRoute
@@ -57,49 +54,20 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
         )
     )
 
-    val pendingCropRequest by RecordingSessionManager.pendingCropRequest.collectAsStateWithLifecycle()
-    val currentBackStackEntry by navController.currentBackStackEntryAsState()
-
-    val startRoute: Any = remember {
-        val initialCrop = RecordingSessionManager.pendingCropRequest.value
-        if (initialCrop != null) {
-            PostRecordingCropRoute(
-                sessionId = initialCrop.sessionId,
-                recordingUri = initialCrop.recordingUri,
-                filePath = initialCrop.filePath
-            )
-        } else {
-            HomeRoute
-        }
-    }
-
-    LaunchedEffect(pendingCropRequest, currentBackStackEntry) {
-        val req = pendingCropRequest ?: return@LaunchedEffect
-        if (RecordingSessionManager.isCropSessionCompleted(req.sessionId)) return@LaunchedEffect
-        val activeSessionId = currentBackStackEntry
-            ?.takeIf {
-                it.destination.route?.contains(PostRecordingCropRoute::class.simpleName.orEmpty()) == true
-            }
-            ?.let { entry ->
-                runCatching { entry.toRoute<PostRecordingCropRoute>().sessionId }.getOrNull()
-            }
-        if (activeSessionId == req.sessionId) return@LaunchedEffect
-
+    val openCropEditor: (String) -> Unit = { filePath ->
+        val uriString = Uri.fromFile(File(filePath)).toString()
         navController.navigate(
             PostRecordingCropRoute(
-                sessionId = req.sessionId,
-                recordingUri = req.recordingUri,
-                filePath = req.filePath
+                sessionId = "manual_${UUID.randomUUID()}",
+                recordingUri = uriString,
+                filePath = filePath
             )
-        ) {
-            popUpTo(0) { inclusive = true }
-            launchSingleTop = true
-        }
+        )
     }
 
     NavHost(
         navController = navController,
-        startDestination = startRoute
+        startDestination = HomeRoute
     ) {
         composable<HomeRoute> {
             AeroGlassBackground {
@@ -131,14 +99,18 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
             )
             PostRecordingCropScreen(
                 viewModel = cropViewModel,
+                onBack = { navController.popBackStack() },
                 onSaved = {
                     homeViewModel.refreshRecordings()
-                    navController.navigate(HomeRoute) {
-                        popUpTo(0) { inclusive = true }
-                        launchSingleTop = true
-                    }
-                    navController.navigate(RecordedVideosRoute) {
-                        launchSingleTop = true
+                    val popped = navController.popBackStack(RecordedVideosRoute, inclusive = false)
+                    if (!popped) {
+                        navController.navigate(HomeRoute) {
+                            popUpTo(0) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                        navController.navigate(RecordedVideosRoute) {
+                            launchSingleTop = true
+                        }
                     }
                 }
             )
@@ -157,7 +129,8 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
                 onBack = { navController.popBackStack() },
                 onPlayVideo = { filePath ->
                     navController.navigate(VideoPlayerRoute(filePath = filePath))
-                }
+                },
+                onCropVideo = openCropEditor
             )
         }
 
@@ -165,7 +138,8 @@ fun FrameScopeNavHost(application: FrameScopeApplication) {
             val route = backStackEntry.toRoute<VideoPlayerRoute>()
             VideoPlayerScreen(
                 filePath = route.filePath,
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenInCrop = openCropEditor
             )
         }
     }

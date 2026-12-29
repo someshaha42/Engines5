@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
@@ -74,6 +75,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.framescope.R
 import com.example.framescope.encoding.EncodingForegroundService
 import com.example.framescope.ui.components.AeroGlassBackground
+import com.example.framescope.ui.components.NeumorphicIconButton
 import com.example.framescope.ui.theme.FrameScopeColors
 import com.example.framescope.ui.theme.OutfitFontFamily
 import kotlin.math.roundToInt
@@ -81,7 +83,8 @@ import kotlin.math.roundToInt
 @Composable
 fun PostRecordingCropScreen(
     viewModel: PostRecordingCropViewModel,
-    onSaved: (String) -> Unit
+    onSaved: (String) -> Unit,
+    onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -89,8 +92,12 @@ fun PostRecordingCropScreen(
     var isVolumeBarOpen by rememberSaveable { mutableStateOf(false) }
     var isFullscreenPreviewOpen by rememberSaveable { mutableStateOf(false) }
 
-    // Mandatory post-recording Crop Editor: block system back navigation until saved.
-    BackHandler(enabled = !isFullscreenPreviewOpen) {}
+    val isCurrentlySaving = uiState.saveState is PostRecordingSaveState.Saving
+    BackHandler(enabled = !isFullscreenPreviewOpen) {
+        if (!isCurrentlySaving) {
+            onBack?.invoke()
+        }
+    }
 
     LaunchedEffect(Unit) {
         EncodingForegroundService.cancelCropReadyNotification(context)
@@ -119,14 +126,34 @@ fun PostRecordingCropScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = stringResource(R.string.post_recording_crop_title),
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontFamily = OutfitFontFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = FrameScopeColors.TextPrimary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (onBack != null) {
+                                NeumorphicIconButton(
+                                    onClick = {
+                                        if (!isSaving) onBack()
+                                    },
+                                    modifier = Modifier.testTag("post_recording_crop_back_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Back",
+                                        tint = FrameScopeColors.TextPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.post_recording_crop_title),
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontFamily = OutfitFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = FrameScopeColors.TextPrimary
+                            )
+                        }
 
                         if (uiState.outputWidth > 0 && uiState.outputHeight > 0) {
                             val widthPct = (uiState.cropRect.widthFraction * 100f).roundToInt().coerceIn(1, 100)

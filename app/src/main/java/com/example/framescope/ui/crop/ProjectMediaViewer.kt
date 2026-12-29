@@ -60,6 +60,7 @@ import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.MoreVert
@@ -195,7 +196,8 @@ internal fun ProjectMediaViewer(
     onSelectProject: (CropProjectRecord) -> Unit = {},
     onOpenProject: (CropProjectRecord) -> Unit,
     onShareProject: (CropProjectRecord) -> Unit,
-    onCancelShareExport: () -> Unit
+    onCancelShareExport: () -> Unit,
+    onCropProject: ((CropProjectRecord) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -1482,6 +1484,25 @@ internal fun ProjectMediaViewer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        if (onCropProject != null) {
+                            FloatingViewerIconButton(
+                                onClick = {
+                                    if (!isExportingForShare) {
+                                        isPlaying = false
+                                        onCropProject(project)
+                                    }
+                                },
+                                modifier = Modifier.testTag("viewer_crop_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Crop,
+                                    contentDescription = "Crop video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
                         FloatingViewerIconButton(
                             onClick = {
                                 if (!isExportingForShare) {

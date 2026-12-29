@@ -459,13 +459,6 @@ class PostRecordingCropViewModel(
                     is CropExportState.Success -> {
                         val savedFile = File(result.outputPath)
                         if (savedFile.exists() && savedFile.length() > 0L) {
-                            withContext(Dispatchers.IO) {
-                                if (originalFile.exists() &&
-                                    originalFile.absolutePath != savedFile.absolutePath
-                                ) {
-                                    runCatching { originalFile.delete() }
-                                }
-                            }
                             EncodingForegroundService.cancelCropReadyNotification(appContext)
                             RecordingSessionManager.markCropSessionCompleted(sessionId)
                             RecordingSessionManager.markCompleted(savedFile.absolutePath)

@@ -623,20 +623,8 @@ class EncodingForegroundService : Service() {
             if (fatalError == null && completedPath != null) {
                 val outFile = File(completedPath)
                 if (outFile.exists() && outFile.length() > 0L && hasSamples) {
-                    val recordingUri = resolveShareableUri(outFile)
-                    val queued = RecordingSessionManager.requestPostRecordingCrop(
-                        sessionId = completedSessionId,
-                        recordingUri = recordingUri.toString(),
-                        filePath = completedPath
-                    )
+                    RecordingSessionManager.markCompleted(completedPath)
                     RecordingSessionManager.updateState(RecordingSessionState.Idle)
-                    if (queued) {
-                        launchPostRecordingCropEditor(
-                            sessionId = completedSessionId,
-                            recordingUri = recordingUri,
-                            filePath = completedPath
-                        )
-                    }
                 } else {
                     runCatching { outFile.delete() }
                     RecordingSessionManager.updateState(RecordingSessionState.Idle)

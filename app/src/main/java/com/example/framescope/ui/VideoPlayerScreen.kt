@@ -99,6 +99,9 @@ fun VideoPlayerScreen(
                 }
             }
         },
-        onCancelShareExport = {}
+        onCancelShareExport = {},
+        onCropProject = onOpenInCrop?.let { cb ->
+            { proj -> cb(proj.exportedFilePath ?: proj.id) }
+        }
     )
 }

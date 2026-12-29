@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -87,7 +88,8 @@ import java.util.Locale
 fun RecordedVideosScreen(
     viewModel: HomeViewModel,
     onBack: () -> Unit,
-    onPlayVideo: (String) -> Unit
+    onPlayVideo: (String) -> Unit,
+    onCropVideo: (String) -> Unit
 ) {
     val context = LocalContext.current
     val recordings by viewModel.recordings.collectAsStateWithLifecycle()
@@ -191,6 +193,7 @@ fun RecordedVideosScreen(
                                 video = video,
                                 index = index,
                                 onPlay = { onPlayVideo(video.filePath) },
+                                onCrop = { onCropVideo(video.filePath) },
                                 onShare = {
                                     val shareFile = File(video.filePath)
                                     if (shareFile.exists() && shareFile.length() > 0L) {
@@ -236,6 +239,7 @@ private fun UniversalVideoItemCard(
     video: RecordedVideo,
     index: Int,
     onPlay: () -> Unit,
+    onCrop: () -> Unit,
     onShare: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit
@@ -425,9 +429,41 @@ private fun UniversalVideoItemCard(
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCrop)
+                            .testTag("crop_video_button_$index")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Crop,
+                                contentDescription = "Crop",
+                                tint = FrameScopeColors.SelectionBlue,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Crop",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp
+                                ),
+                                color = FrameScopeColors.TextPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
                     NeumorphicIconButton(
                         onClick = onExport,
                         size = 36.dp,
