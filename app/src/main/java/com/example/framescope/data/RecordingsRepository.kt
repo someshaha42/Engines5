@@ -36,6 +36,22 @@ class RecordingsRepository(private val context: Context) {
         }
     }
 
+    fun createNewCropOutputFile(sourceBaseName: String): File {
+        val dir = getCropExportsDirectory()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val safeBase = sourceBaseName
+            .replace(Regex("[^A-Za-z0-9_-]"), "_")
+            .take(32)
+            .ifBlank { "FrameScope" }
+        var candidate = File(dir, "${safeBase}_crop_$stamp.mp4")
+        var counter = 2
+        while (candidate.exists()) {
+            candidate = File(dir, "${safeBase}_crop_${stamp}_$counter.mp4")
+            counter++
+        }
+        return candidate
+    }
+
     suspend fun loadRecordings(): List<RecordedVideo> = withContext(Dispatchers.IO) {
         val recDir = getRecordingsDirectory()
         val cropDir = getCropExportsDirectory()

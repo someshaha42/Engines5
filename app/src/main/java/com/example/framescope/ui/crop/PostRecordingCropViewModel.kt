@@ -512,10 +512,13 @@ class PostRecordingCropViewModel(
     }
 
     private fun createDistinctDestinationFile(originalFile: File): File {
-        var candidate = recordingsRepository.createNewOutputFile()
+        var candidate = recordingsRepository.createNewCropOutputFile(originalFile.nameWithoutExtension)
         if (candidate.absolutePath == originalFile.absolutePath) {
-            val baseName = candidate.nameWithoutExtension
-            candidate = File(recordingsRepository.getRecordingsDirectory(), "${baseName}_cropped.mp4")
+            val stamp = System.currentTimeMillis()
+            candidate = File(
+                recordingsRepository.getCropExportsDirectory(),
+                "${originalFile.nameWithoutExtension}_crop_$stamp.mp4"
+            )
         }
         return candidate
     }
