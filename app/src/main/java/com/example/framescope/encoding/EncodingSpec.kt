@@ -2,27 +2,36 @@ package com.example.framescope.encoding
 
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import java.util.Locale
 
 enum class EncodingTab(
     val mimeType: String,
     val displayName: String,
     val shortName: String,
-    val defaultBitrateMbps: Int
+    val defaultBitrateMbps: Float
 ) {
     H265(
         mimeType = MediaFormat.MIMETYPE_VIDEO_HEVC,
         displayName = "H.265 (HEVC)",
         shortName = "H.265",
-        defaultBitrateMbps = 30
+        defaultBitrateMbps = 30f
     )
 }
 
 object EncodingSpec {
-    const val DEFAULT_BITRATE_MBPS = 30
+    const val DEFAULT_BITRATE_MBPS = 30f
+    const val DEFAULT_BITRATE_BPS = 30_000_000
     const val AUDIO_MIME = MediaFormat.MIMETYPE_AUDIO_AAC
     const val AUDIO_SAMPLE_RATE = 48_000
     const val AUDIO_CHANNEL_COUNT = 1
     const val AUDIO_BITRATE = 128_000
+
+    fun formatBitrateMbps(mbps: Float): String {
+        return String.format(Locale.US, "%.3f", mbps)
+            .trimEnd('0')
+            .trimEnd('.')
+            .ifEmpty { "0" }
+    }
     const val DEFAULT_I_FRAME_INTERVAL_SECONDS = 5
     const val DEFAULT_KEYFRAME_INTERVAL_SECONDS = 5
     const val DEFAULT_IDR_INTERVAL_SECONDS = 5

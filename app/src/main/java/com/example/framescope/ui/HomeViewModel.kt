@@ -113,7 +113,7 @@ class HomeViewModel(
         }
     }
 
-    fun setBitrateMbps(mbps: Int) {
+    fun setBitrateMbps(mbps: Float) {
         viewModelScope.launch {
             settingsRepository.setBitrateMbps(mbps)
         }

@@ -37,7 +37,7 @@ class SettingsRepository(private val context: Context) {
         val PORTRAIT_ASPECT_H = intPreferencesKey("portrait_aspect_h")
         val LANDSCAPE_ASPECT_W = intPreferencesKey("landscape_aspect_w")
         val LANDSCAPE_ASPECT_H = intPreferencesKey("landscape_aspect_h")
-        val BITRATE_MBPS = intPreferencesKey("bitrate_mbps")
+        val BITRATE_MBPS = floatPreferencesKey("bitrate_mbps_v2")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -50,7 +50,7 @@ class SettingsRepository(private val context: Context) {
             orientation = orientation,
             audioSource = AudioSourceMode.INTERNAL_AUDIO,
             videoCodec = EncodingTab.H265,
-            bitrateMbps = (prefs[Keys.BITRATE_MBPS] ?: EncodingSpec.DEFAULT_BITRATE_MBPS).coerceAtLeast(1),
+            bitrateMbps = prefs[Keys.BITRATE_MBPS]?.takeIf { it > 0f } ?: EncodingSpec.DEFAULT_BITRATE_MBPS,
             showRegionBorder = false,
             regionBounds = RegionBounds(
                 leftFraction = prefs[Keys.REGION_LEFT] ?: 0.08f,
@@ -130,7 +130,9 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun setBitrateMbps(mbps: Int) {
-        context.settingsDataStore.edit { it[Keys.BITRATE_MBPS] = mbps.coerceAtLeast(1) }
+    suspend fun setBitrateMbps(mbps: Float) {
+        if (mbps > 0f) {
+            context.settingsDataStore.edit { it[Keys.BITRATE_MBPS] = mbps }
+        }
     }
 }

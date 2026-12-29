@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.framescope.R
+import com.example.framescope.encoding.EncodingSpec
 import com.example.framescope.encoding.EncodingTab
 import com.example.framescope.ui.components.AeroGlassBackground
 import com.example.framescope.ui.components.NeumorphicGlassCard
@@ -71,7 +72,7 @@ internal data class FixedEncodingSpecItem(
 internal val COMMON_SPEC_ITEMS = listOf(
     FixedEncodingSpecItem(
         title = "Bitrate Mode",
-        value = "CBR • 30 Mbps",
+        value = "CBR • 1:1 • 30 Mbps",
         icon = Icons.Rounded.Tune
     ),
     FixedEncodingSpecItem(
@@ -211,10 +212,11 @@ fun EncodingSettingsScreen(
                         bitrateMbps = settings.bitrateMbps
                     )
 
+                    val bitrateLabel = "${EncodingSpec.formatBitrateMbps(settings.bitrateMbps)} Mbps"
                     COMMON_SPEC_ITEMS.forEach { spec ->
                         val resolvedSpec = when (spec.title) {
-                            "Bitrate Mode" -> spec.copy(value = "CBR • ${settings.bitrateMbps} Mbps")
-                            "Bitrate (Start / Peak / Max)" -> spec.copy(value = "${settings.bitrateMbps} Mbps")
+                            "Bitrate Mode" -> spec.copy(value = "CBR • 1:1 • $bitrateLabel")
+                            "Bitrate (Start / Peak / Max)" -> spec.copy(value = bitrateLabel)
                             "Frame Rate (FPS)" -> spec.copy(value = "Display-Driven • ${maxDisplayFps} FPS")
                             "I-Frame Interval" -> spec.copy(value = "${settings.iFrameIntervalSeconds} seconds")
                             "Keyframe Interval" -> spec.copy(value = "${settings.keyframeIntervalSeconds} seconds")
@@ -235,7 +237,7 @@ fun EncodingSettingsScreen(
 @Composable
 private fun ActiveCodecHeaderCard(
     codec: EncodingTab,
-    bitrateMbps: Int
+    bitrateMbps: Float
 ) {
     NeumorphicGlassCard(
         modifier = Modifier.testTag("codec_header_${codec.name.lowercase()}"),
@@ -285,7 +287,7 @@ private fun ActiveCodecHeaderCard(
                             .background(FrameScopeColors.SelectionBlue)
                     )
                     Text(
-                        text = "${codec.shortName} • $bitrateMbps Mbps",
+                        text = "${codec.shortName} • ${EncodingSpec.formatBitrateMbps(bitrateMbps)} Mbps",
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = FrameScopeColors.TextPrimary
                     )

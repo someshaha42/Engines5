@@ -257,9 +257,7 @@ class NativeVideoEncoder(
                 val videoCaps = caps.videoCapabilities ?: return@mapNotNull null
                 val (alignedW, alignedH) = fitEncoderDimensions(videoCaps, requestedW, requestedH) ?: return@mapNotNull null
 
-                val lowBps = videoCaps.bitrateRange.lower.coerceAtLeast(250_000)
-                val highBps = videoCaps.bitrateRange.upper.coerceAtLeast(lowBps)
-                val safeBitrate = existingProjectVideoBitrate.coerceIn(lowBps, highBps)
+                val safeBitrate = existingProjectVideoBitrate.coerceAtLeast(1)
 
                 val bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
 
@@ -301,7 +299,7 @@ class NativeVideoEncoder(
             codecName = null,
             width = requestedW,
             height = requestedH,
-            bitrateBps = existingProjectVideoBitrate.coerceAtLeast(250_000),
+            bitrateBps = existingProjectVideoBitrate.coerceAtLeast(1),
             frameRate = safeFps,
             bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
             operatingRate = safeFps

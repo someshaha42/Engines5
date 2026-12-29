@@ -91,6 +91,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.framescope.R
 import com.example.framescope.data.AppSettings
 import com.example.framescope.encoding.EncodingForegroundService
+import com.example.framescope.encoding.EncodingSpec
 import com.example.framescope.encoding.EncodingTab
 import com.example.framescope.encoding.RecordingOrientation
 import com.example.framescope.encoding.RecordingSessionState
@@ -651,8 +652,7 @@ private enum class EditableEncodingParam(
     I_FRAME("I-Frame Interval", "seconds", 1, "i_frame_interval"),
     KEYFRAME("Keyframe Interval", "seconds", 1, "keyframe_interval"),
     IDR("IDR Interval", "seconds", 1, "idr_interval"),
-    B_FRAMES("B-Frames", "", 0, "b_frames"),
-    BITRATE("Bitrate (Start / Peak / Max)", "Mbps", 1, "bitrate_mbps")
+    B_FRAMES("B-Frames", "", 0, "b_frames")
 }
 
 private enum class EditableCaptureParam(
@@ -660,7 +660,8 @@ private enum class EditableCaptureParam(
     val testTag: String
 ) {
     PORTRAIT_ASPECT("Portrait Aspect Ratio", "portrait_aspect"),
-    LANDSCAPE_ASPECT("Landscape Aspect Ratio", "landscape_aspect")
+    LANDSCAPE_ASPECT("Landscape Aspect Ratio", "landscape_aspect"),
+    BITRATE("Bitrate (Start / Peak / Max)", "bitrate_mbps")
 }
 
 @Composable
@@ -674,10 +675,13 @@ private fun EncodingParametersSection(
     onUpdateBFrames: (Int) -> Unit,
     onUpdatePortraitAspectRatio: (Int, Int) -> Unit,
     onUpdateLandscapeAspectRatio: (Int, Int) -> Unit,
-    onUpdateBitrateMbps: (Int) -> Unit
+    onUpdateBitrateMbps: (Float) -> Unit
 ) {
     var editingParam by remember { mutableStateOf<EditableEncodingParam?>(null) }
     var editingCaptureParam by remember { mutableStateOf<EditableCaptureParam?>(null) }
+    val bitrateLabel = remember(settings.bitrateMbps) {
+        "${EncodingSpec.formatBitrateMbps(settings.bitrateMbps)} Mbps"
+    }
 
     NeumorphicGlassCard(
         cornerRadius = 20.dp,
@@ -789,11 +793,11 @@ private fun EncodingParametersSection(
                 color = FrameScopeColors.BorderSubtle
             )
             CompactEditableParamRow(
-                label = EditableEncodingParam.BITRATE.label,
-                valueText = "${settings.bitrateMbps} Mbps",
+                label = EditableCaptureParam.BITRATE.label,
+                valueText = bitrateLabel,
                 enabled = enabled,
                 editTestTag = "edit_bitrate_mbps_button",
-                onEditClick = { editingParam = EditableEncodingParam.BITRATE }
+                onEditClick = { editingCaptureParam = EditableCaptureParam.BITRATE }
             )
             HorizontalDivider(
                 thickness = 0.5.dp,
@@ -818,7 +822,7 @@ private fun EncodingParametersSection(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "CBR • ${settings.bitrateMbps} Mbps",
+                    text = "CBR • 1:1 • $bitrateLabel",
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 13.sp,
                         fontFeatureSettings = "tnum",
@@ -838,14 +842,12 @@ private fun EncodingParametersSection(
             EditableEncodingParam.KEYFRAME -> settings.keyframeIntervalSeconds
             EditableEncodingParam.IDR -> settings.idrIntervalSeconds
             EditableEncodingParam.B_FRAMES -> settings.bFrames
-            EditableEncodingParam.BITRATE -> settings.bitrateMbps
         }
         val onValueChange: (Int) -> Unit = when (param) {
             EditableEncodingParam.I_FRAME -> onUpdateIFrameInterval
             EditableEncodingParam.KEYFRAME -> onUpdateKeyframeInterval
             EditableEncodingParam.IDR -> onUpdateIdrInterval
             EditableEncodingParam.B_FRAMES -> onUpdateBFrames
-            EditableEncodingParam.BITRATE -> onUpdateBitrateMbps
         }
         EncodingParamEditDialog(
             param = param,
@@ -874,6 +876,13 @@ private fun EncodingParametersSection(
                     initialWidth = settings.landscapeAspectWidth,
                     initialHeight = settings.landscapeAspectHeight,
                     onRatioChange = onUpdateLandscapeAspectRatio,
+                    onDismiss = { editingCaptureParam = null }
+                )
+            }
+            EditableCaptureParam.BITRATE -> {
+                BitrateEditDialog(
+                    initialValueMbps = settings.bitrateMbps,
+                    onValueChange = onUpdateBitrateMbps,
                     onDismiss = { editingCaptureParam = null }
                 )
             }
@@ -993,6 +1002,81 @@ private fun EncodingParamEditDialog(
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("edit_${param.testTag}_done")
+            ) {
+                Text(
+                    text = "Done",
+                    color = FrameScopeColors.SelectionBlue,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    )
+}
+
+@Composable
+private fun BitrateEditDialog(
+    initialValueMbps: Float,
+    onValueChange: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var text by remember {
+        mutableStateOf(EncodingSpec.formatBitrateMbps(initialValueMbps))
+    }
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FrameScopeColors.BackgroundSecondary,
+        shape = RoundedCornerShape(18.dp),
+        title = {
+            Text(
+                text = "Bitrate (Start / Peak / Max)",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = FrameScopeColors.TextPrimary
+            )
+        },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { raw ->
+                    val filtered = raw.filter { it.isDigit() || it == '.' }
+                    if (filtered.count { it == '.' } <= 1) {
+                        text = filtered
+                        val parsed = filtered.toFloatOrNull()
+                        if (parsed != null && parsed > 0f && parsed.isFinite()) {
+                            onValueChange(parsed)
+                        }
+                    }
+                },
+                singleLine = true,
+                suffix = {
+                    Text(
+                        text = "Mbps",
+                        color = FrameScopeColors.TextSecondary
+                    )
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { onDismiss() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .testTag("edit_bitrate_mbps_input")
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("edit_bitrate_mbps_done")
             ) {
                 Text(
                     text = "Done",
