@@ -70,6 +70,39 @@ fun getCaptureDimensions(
     return VideoDimensions(regionW, regionH).alignEven()
 }
 
+/**
+ * Computes largest centered rectangle inside [sourceWidth] x [sourceHeight] matching
+ * [aspectWidth]:[aspectHeight] strictly by cropping (no fill, fit, or stretch).
+ */
+fun computeAspectCroppedDimensions(
+    sourceWidth: Int,
+    sourceHeight: Int,
+    aspectWidth: Int,
+    aspectHeight: Int
+): VideoDimensions {
+    val safeSrcW = sourceWidth.coerceAtLeast(16)
+    val safeSrcH = sourceHeight.coerceAtLeast(16)
+    val safeRatioW = aspectWidth.coerceAtLeast(1).toDouble()
+    val safeRatioH = aspectHeight.coerceAtLeast(1).toDouble()
+
+    val srcRatio = safeSrcW.toDouble() / safeSrcH.toDouble()
+    val targetRatio = safeRatioW / safeRatioH
+
+    val cropW: Int
+    val cropH: Int
+    if (srcRatio > targetRatio) {
+        cropH = safeSrcH
+        cropW = (safeSrcH * targetRatio).toInt()
+    } else {
+        cropW = safeSrcW
+        cropH = (safeSrcW / targetRatio).toInt()
+    }
+    return VideoDimensions(
+        width = cropW.coerceIn(16, safeSrcW),
+        height = cropH.coerceIn(16, safeSrcH)
+    ).alignEven()
+}
+
 class PortraitCapturePolicy {
     fun resolveOutputSize(
         screenWidth: Int,

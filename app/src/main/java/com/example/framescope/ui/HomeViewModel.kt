@@ -13,6 +13,7 @@ import com.example.framescope.encoding.RecordingOrientation
 import com.example.framescope.encoding.RecordingSessionManager
 import com.example.framescope.encoding.RecordingSessionState
 import com.example.framescope.encoding.VideoDimensions
+import com.example.framescope.encoding.computeAspectCroppedDimensions
 import com.example.framescope.encoding.getCaptureDimensions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -94,6 +95,24 @@ class HomeViewModel(
         }
     }
 
+    fun setFrameIntervalMs(intervalMs: Float) {
+        viewModelScope.launch {
+            settingsRepository.setFrameIntervalMs(intervalMs)
+        }
+    }
+
+    fun setPortraitAspectRatio(width: Int, height: Int) {
+        viewModelScope.launch {
+            settingsRepository.setPortraitAspectRatio(width, height)
+        }
+    }
+
+    fun setLandscapeAspectRatio(width: Int, height: Int) {
+        viewModelScope.launch {
+            settingsRepository.setLandscapeAspectRatio(width, height)
+        }
+    }
+
     fun clearStatusMessage() {
         _statusMessage.value = null
     }
@@ -129,6 +148,19 @@ class HomeViewModel(
             regionBounds = currentSettings.regionBounds,
             screenWidth = screenWidth,
             screenHeight = screenHeight
+        )
+    }
+
+    fun computeCroppedTargetDimensions(
+        currentSettings: AppSettings,
+        sourceDimensions: VideoDimensions
+    ): VideoDimensions {
+        val (ratioW, ratioH) = currentSettings.activeAspectRatio()
+        return computeAspectCroppedDimensions(
+            sourceWidth = sourceDimensions.width,
+            sourceHeight = sourceDimensions.height,
+            aspectWidth = ratioW,
+            aspectHeight = ratioH
         )
     }
 

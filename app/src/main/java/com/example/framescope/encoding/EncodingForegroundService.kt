@@ -38,6 +38,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 class EncodingForegroundService : Service() {
 
@@ -69,6 +70,11 @@ class EncodingForegroundService : Service() {
         const val EXTRA_KEYFRAME_INTERVAL = "keyframe_interval_seconds"
         const val EXTRA_IDR_INTERVAL = "idr_interval_seconds"
         const val EXTRA_B_FRAMES = "max_b_frames"
+        const val EXTRA_FRAME_INTERVAL_MS = "frame_interval_ms"
+        const val EXTRA_SOURCE_WIDTH = "source_width"
+        const val EXTRA_SOURCE_HEIGHT = "source_height"
+        const val EXTRA_ASPECT_WIDTH = "aspect_width"
+        const val EXTRA_ASPECT_HEIGHT = "aspect_height"
 
         private const val CHANNEL_ID = "framescope_encoding"
         private const val NOTIFICATION_ID = 4101
@@ -96,6 +102,7 @@ class EncodingForegroundService : Service() {
     private var videoEncoder: NativeVideoEncoder? = null
     private var audioEncoder: NativeAudioEncoder? = null
     private var audioCapture: NativeAudioCapture? = null
+    private var cropRenderer: AspectRatioCropRenderer? = null
     private var displayCapture: NativeDisplayCapture? = null
     private var currentOutputPath: String? = null
     @Volatile
@@ -136,6 +143,7 @@ class EncodingForegroundService : Service() {
         if (!sessionActive.get() || tearingDown.get() || isPaused == pause) return
         isPaused = pause
         if (pause) {
+            cropRenderer?.setPaused(true)
             displayCapture?.pause()
             audioCapture?.setPaused(true)
             muxer?.setPaused(true)
@@ -143,6 +151,7 @@ class EncodingForegroundService : Service() {
             muxer?.setPaused(false)
             audioCapture?.setPaused(false)
             displayCapture?.resume()
+            cropRenderer?.setPaused(false)
         }
 
         val path = currentOutputPath ?: return
@@ -211,15 +220,39 @@ class EncodingForegroundService : Service() {
 
             val width = intent.getIntExtra(EXTRA_WIDTH, 0)
             val height = intent.getIntExtra(EXTRA_HEIGHT, 0)
+            val sourceWidth = intent.getIntExtra(EXTRA_SOURCE_WIDTH, width).coerceAtLeast(16)
+            val sourceHeight = intent.getIntExtra(EXTRA_SOURCE_HEIGHT, height).coerceAtLeast(16)
+            val aspectW = intent.getIntExtra(
+                EXTRA_ASPECT_WIDTH,
+                if (orientation == RecordingOrientation.PORTRAIT) EncodingSpec.DEFAULT_PORTRAIT_ASPECT_WIDTH else EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_WIDTH
+            ).coerceAtLeast(1)
+            val aspectH = intent.getIntExtra(
+                EXTRA_ASPECT_HEIGHT,
+                if (orientation == RecordingOrientation.PORTRAIT) EncodingSpec.DEFAULT_PORTRAIT_ASPECT_HEIGHT else EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_HEIGHT
+            ).coerceAtLeast(1)
+            val frameIntervalMs = intent.getFloatExtra(
+                EXTRA_FRAME_INTERVAL_MS,
+                EncodingSpec.DEFAULT_FRAME_INTERVAL_MS
+            ).coerceIn(1f, 1000f)
             val density = intent.getIntExtra(EXTRA_DENSITY, 0)
             val bitrate = intent.getIntExtra(EXTRA_BITRATE, tab.defaultBitrateMbps * 1_000_000)
-            val preferredFrameRate = intent.getIntExtra(EXTRA_FRAME_RATE, 60).coerceAtLeast(1)
+            val intervalDerivedFps = (1000.0 / frameIntervalMs.toDouble()).roundToInt().coerceIn(1, 240)
+            val preferredFrameRate = intervalDerivedFps
             val outputPath = intent.getStringExtra(EXTRA_OUTPUT_PATH)
                 ?: error("Output MP4 path is missing.")
             val showBorder = intent.getBooleanExtra(EXTRA_SHOW_BORDER, false)
             val isRegion = intent.getBooleanExtra(EXTRA_IS_REGION, false)
 
-            check(width > 0 && height > 0 && density > 0 && bitrate > 0) {
+            val croppedDims = computeAspectCroppedDimensions(
+                sourceWidth = sourceWidth,
+                sourceHeight = sourceHeight,
+                aspectWidth = aspectW,
+                aspectHeight = aspectH
+            )
+            val encodeWidth = croppedDims.width
+            val encodeHeight = croppedDims.height
+
+            check(encodeWidth > 0 && encodeHeight > 0 && density > 0 && bitrate > 0) {
                 "Invalid display dimensions or bitrate supplied."
             }
 
@@ -246,8 +279,8 @@ class EncodingForegroundService : Service() {
 
             val vEncoder = NativeVideoEncoder(
                 tab = tab,
-                width = width,
-                height = height,
+                width = encodeWidth,
+                height = encodeHeight,
                 existingProjectVideoBitrate = bitrate,
                 muxer = nativeMuxer,
                 preferredFrameRate = preferredFrameRate,
@@ -302,8 +335,24 @@ class EncodingForegroundService : Service() {
             val dCapture = NativeDisplayCapture(mediaProjection)
             displayCapture = dCapture
 
+            val cRenderer = AspectRatioCropRenderer(
+                outputSurface = vEncoder.inputSurface,
+                outputWidth = targetWidth,
+                outputHeight = targetHeight,
+                initialSourceWidth = sourceWidth,
+                initialSourceHeight = sourceHeight,
+                frameIntervalMs = frameIntervalMs,
+                onFatalError = { err ->
+                    stopRecording(fatalError = err.message ?: "Crop renderer error")
+                }
+            ).also {
+                cropRenderer = it
+                it.start()
+            }
+
             val callback = object : MediaProjection.Callback() {
                 override fun onCapturedContentResize(newWidth: Int, newHeight: Int) {
+                    cRenderer.updateSourceSize(newWidth, newHeight)
                     dCapture.resizeHandler?.onCaptureSizeChanged(newWidth, newHeight)
                 }
 
@@ -315,10 +364,10 @@ class EncodingForegroundService : Service() {
             mediaProjection.registerCallback(callback, Handler(Looper.getMainLooper()))
 
             dCapture.start(
-                width = targetWidth,
-                height = targetHeight,
+                width = sourceWidth,
+                height = sourceHeight,
                 densityDpi = density,
-                encoderSurface = vEncoder.inputSurface,
+                encoderSurface = cRenderer.inputSurface,
                 orientation = orientation,
                 renderer = rotationCoordinator
             )
@@ -475,6 +524,9 @@ class EncodingForegroundService : Service() {
             synchronized(teardownLock) {
                 runCatching { displayCapture?.stop() }
                 displayCapture = null
+
+                runCatching { cropRenderer?.stop() }
+                cropRenderer = null
 
                 runCatching { audioCapture?.stop() }
                 audioCapture = null

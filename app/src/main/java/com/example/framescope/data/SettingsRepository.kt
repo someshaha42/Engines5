@@ -32,6 +32,11 @@ class SettingsRepository(private val context: Context) {
         val KEYFRAME_INTERVAL = intPreferencesKey("keyframe_interval_seconds")
         val IDR_INTERVAL = intPreferencesKey("idr_interval_seconds")
         val B_FRAMES = intPreferencesKey("b_frames")
+        val FRAME_INTERVAL_MS = floatPreferencesKey("frame_interval_ms")
+        val PORTRAIT_ASPECT_W = intPreferencesKey("portrait_aspect_w")
+        val PORTRAIT_ASPECT_H = intPreferencesKey("portrait_aspect_h")
+        val LANDSCAPE_ASPECT_W = intPreferencesKey("landscape_aspect_w")
+        val LANDSCAPE_ASPECT_H = intPreferencesKey("landscape_aspect_h")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -56,7 +61,12 @@ class SettingsRepository(private val context: Context) {
             iFrameIntervalSeconds = (prefs[Keys.I_FRAME_INTERVAL] ?: EncodingSpec.DEFAULT_I_FRAME_INTERVAL_SECONDS).coerceAtLeast(1),
             keyframeIntervalSeconds = (prefs[Keys.KEYFRAME_INTERVAL] ?: EncodingSpec.DEFAULT_KEYFRAME_INTERVAL_SECONDS).coerceAtLeast(1),
             idrIntervalSeconds = (prefs[Keys.IDR_INTERVAL] ?: EncodingSpec.DEFAULT_IDR_INTERVAL_SECONDS).coerceAtLeast(1),
-            bFrames = (prefs[Keys.B_FRAMES] ?: EncodingSpec.DEFAULT_B_FRAMES).coerceAtLeast(0)
+            bFrames = (prefs[Keys.B_FRAMES] ?: EncodingSpec.DEFAULT_B_FRAMES).coerceAtLeast(0),
+            frameIntervalMs = (prefs[Keys.FRAME_INTERVAL_MS] ?: EncodingSpec.DEFAULT_FRAME_INTERVAL_MS).coerceIn(1f, 1000f),
+            portraitAspectWidth = (prefs[Keys.PORTRAIT_ASPECT_W] ?: EncodingSpec.DEFAULT_PORTRAIT_ASPECT_WIDTH).coerceAtLeast(1),
+            portraitAspectHeight = (prefs[Keys.PORTRAIT_ASPECT_H] ?: EncodingSpec.DEFAULT_PORTRAIT_ASPECT_HEIGHT).coerceAtLeast(1),
+            landscapeAspectWidth = (prefs[Keys.LANDSCAPE_ASPECT_W] ?: EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_WIDTH).coerceAtLeast(1),
+            landscapeAspectHeight = (prefs[Keys.LANDSCAPE_ASPECT_H] ?: EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_HEIGHT).coerceAtLeast(1)
         )
     }
 
@@ -99,5 +109,23 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setBFrames(count: Int) {
         context.settingsDataStore.edit { it[Keys.B_FRAMES] = count.coerceAtLeast(0) }
+    }
+
+    suspend fun setFrameIntervalMs(intervalMs: Float) {
+        context.settingsDataStore.edit { it[Keys.FRAME_INTERVAL_MS] = intervalMs.coerceIn(1f, 1000f) }
+    }
+
+    suspend fun setPortraitAspectRatio(width: Int, height: Int) {
+        context.settingsDataStore.edit {
+            it[Keys.PORTRAIT_ASPECT_W] = width.coerceAtLeast(1)
+            it[Keys.PORTRAIT_ASPECT_H] = height.coerceAtLeast(1)
+        }
+    }
+
+    suspend fun setLandscapeAspectRatio(width: Int, height: Int) {
+        context.settingsDataStore.edit {
+            it[Keys.LANDSCAPE_ASPECT_W] = width.coerceAtLeast(1)
+            it[Keys.LANDSCAPE_ASPECT_H] = height.coerceAtLeast(1)
+        }
     }
 }

@@ -35,8 +35,20 @@ data class AppSettings(
     val iFrameIntervalSeconds: Int = EncodingSpec.DEFAULT_I_FRAME_INTERVAL_SECONDS,
     val keyframeIntervalSeconds: Int = EncodingSpec.DEFAULT_KEYFRAME_INTERVAL_SECONDS,
     val idrIntervalSeconds: Int = EncodingSpec.DEFAULT_IDR_INTERVAL_SECONDS,
-    val bFrames: Int = EncodingSpec.DEFAULT_B_FRAMES
+    val bFrames: Int = EncodingSpec.DEFAULT_B_FRAMES,
+    val frameIntervalMs: Float = EncodingSpec.DEFAULT_FRAME_INTERVAL_MS,
+    val portraitAspectWidth: Int = EncodingSpec.DEFAULT_PORTRAIT_ASPECT_WIDTH,
+    val portraitAspectHeight: Int = EncodingSpec.DEFAULT_PORTRAIT_ASPECT_HEIGHT,
+    val landscapeAspectWidth: Int = EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_WIDTH,
+    val landscapeAspectHeight: Int = EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_HEIGHT
 ) {
     val effectiveBitrateBps: Int
         get() = videoCodec.defaultBitrateMbps * 1_000_000
+
+    fun activeAspectRatio(): Pair<Int, Int> {
+        return when (orientation) {
+            RecordingOrientation.PORTRAIT -> portraitAspectWidth to portraitAspectHeight
+            RecordingOrientation.LANDSCAPE -> landscapeAspectWidth to landscapeAspectHeight
+        }
+    }
 }

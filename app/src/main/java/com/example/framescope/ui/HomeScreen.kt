@@ -123,11 +123,17 @@ fun HomeScreen(
 
     val configuration = LocalConfiguration.current
     val displayInfo = remember(context, configuration) { readDisplayMetrics(context) }
-    val targetDimensions = remember(settings, displayInfo) {
+    val sourceDimensions = remember(settings, displayInfo) {
         viewModel.computeTargetDimensions(
             currentSettings = settings,
             screenWidth = displayInfo.widthPx,
             screenHeight = displayInfo.heightPx
+        )
+    }
+    val targetDimensions = remember(settings, sourceDimensions) {
+        viewModel.computeCroppedTargetDimensions(
+            currentSettings = settings,
+            sourceDimensions = sourceDimensions
         )
     }
     val summaryLine = remember(settings, targetDimensions) {
@@ -150,6 +156,7 @@ fun HomeScreen(
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             val outputPath = viewModel.createOutputFilePath()
             val sessionId = UUID.randomUUID().toString()
+            val (aspectW, aspectH) = settings.activeAspectRatio()
             val startIntent = Intent(context, EncodingForegroundService::class.java).apply {
                 action = EncodingForegroundService.ACTION_START
                 putExtra(EncodingForegroundService.EXTRA_SESSION_ID, sessionId)
@@ -158,6 +165,11 @@ fun HomeScreen(
                 putExtra(EncodingForegroundService.EXTRA_TAB, settings.videoCodec.name)
                 putExtra(EncodingForegroundService.EXTRA_WIDTH, targetDimensions.width)
                 putExtra(EncodingForegroundService.EXTRA_HEIGHT, targetDimensions.height)
+                putExtra(EncodingForegroundService.EXTRA_SOURCE_WIDTH, sourceDimensions.width)
+                putExtra(EncodingForegroundService.EXTRA_SOURCE_HEIGHT, sourceDimensions.height)
+                putExtra(EncodingForegroundService.EXTRA_ASPECT_WIDTH, aspectW)
+                putExtra(EncodingForegroundService.EXTRA_ASPECT_HEIGHT, aspectH)
+                putExtra(EncodingForegroundService.EXTRA_FRAME_INTERVAL_MS, settings.frameIntervalMs)
                 putExtra(EncodingForegroundService.EXTRA_DENSITY, displayInfo.densityDpi)
                 putExtra(EncodingForegroundService.EXTRA_FRAME_RATE, displayInfo.refreshRateHz)
                 putExtra(EncodingForegroundService.EXTRA_BITRATE, settings.effectiveBitrateBps)
@@ -326,7 +338,10 @@ fun HomeScreen(
                         onUpdateIFrameInterval = viewModel::setIFrameIntervalSeconds,
                         onUpdateKeyframeInterval = viewModel::setKeyframeIntervalSeconds,
                         onUpdateIdrInterval = viewModel::setIdrIntervalSeconds,
-                        onUpdateBFrames = viewModel::setBFrames
+                        onUpdateBFrames = viewModel::setBFrames,
+                        onUpdateFrameIntervalMs = viewModel::setFrameIntervalMs,
+                        onUpdatePortraitAspectRatio = viewModel::setPortraitAspectRatio,
+                        onUpdateLandscapeAspectRatio = viewModel::setLandscapeAspectRatio
                     )
                 }
             }
@@ -638,6 +653,15 @@ private enum class EditableEncodingParam(
     B_FRAMES("B-Frames", "", 0, "b_frames")
 }
 
+private enum class EditableCaptureParam(
+    val label: String,
+    val testTag: String
+) {
+    FRAME_INTERVAL("Frame Interval", "frame_interval"),
+    PORTRAIT_ASPECT("Portrait Aspect Ratio", "portrait_aspect"),
+    LANDSCAPE_ASPECT("Landscape Aspect Ratio", "landscape_aspect")
+}
+
 @Composable
 private fun EncodingParametersSection(
     settings: AppSettings,
@@ -645,9 +669,20 @@ private fun EncodingParametersSection(
     onUpdateIFrameInterval: (Int) -> Unit,
     onUpdateKeyframeInterval: (Int) -> Unit,
     onUpdateIdrInterval: (Int) -> Unit,
-    onUpdateBFrames: (Int) -> Unit
+    onUpdateBFrames: (Int) -> Unit,
+    onUpdateFrameIntervalMs: (Float) -> Unit,
+    onUpdatePortraitAspectRatio: (Int, Int) -> Unit,
+    onUpdateLandscapeAspectRatio: (Int, Int) -> Unit
 ) {
     var editingParam by remember { mutableStateOf<EditableEncodingParam?>(null) }
+    var editingCaptureParam by remember { mutableStateOf<EditableCaptureParam?>(null) }
+
+    val frameIntervalLabel = remember(settings.frameIntervalMs) {
+        String.format(Locale.US, "%.2f", settings.frameIntervalMs)
+            .trimEnd('0')
+            .trimEnd('.')
+            .let { "$it ms/frame" }
+    }
 
     NeumorphicGlassCard(
         cornerRadius = 20.dp,
@@ -697,6 +732,39 @@ private fun EncodingParametersSection(
                 enabled = enabled,
                 editTestTag = "edit_b_frames_button",
                 onEditClick = { editingParam = EditableEncodingParam.B_FRAMES }
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = FrameScopeColors.BorderSubtle
+            )
+            CompactEditableParamRow(
+                label = EditableCaptureParam.FRAME_INTERVAL.label,
+                valueText = frameIntervalLabel,
+                enabled = enabled,
+                editTestTag = "edit_frame_interval_button",
+                onEditClick = { editingCaptureParam = EditableCaptureParam.FRAME_INTERVAL }
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = FrameScopeColors.BorderSubtle
+            )
+            CompactEditableParamRow(
+                label = EditableCaptureParam.PORTRAIT_ASPECT.label,
+                valueText = "${settings.portraitAspectWidth}:${settings.portraitAspectHeight}",
+                enabled = enabled,
+                editTestTag = "edit_portrait_aspect_button",
+                onEditClick = { editingCaptureParam = EditableCaptureParam.PORTRAIT_ASPECT }
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = FrameScopeColors.BorderSubtle
+            )
+            CompactEditableParamRow(
+                label = EditableCaptureParam.LANDSCAPE_ASPECT.label,
+                valueText = "${settings.landscapeAspectWidth}:${settings.landscapeAspectHeight}",
+                enabled = enabled,
+                editTestTag = "edit_landscape_aspect_button",
+                onEditClick = { editingCaptureParam = EditableCaptureParam.LANDSCAPE_ASPECT }
             )
             HorizontalDivider(
                 thickness = 0.5.dp,
@@ -753,6 +821,38 @@ private fun EncodingParametersSection(
             onValueChange = onValueChange,
             onDismiss = { editingParam = null }
         )
+    }
+
+    editingCaptureParam?.let { captureParam ->
+        when (captureParam) {
+            EditableCaptureParam.FRAME_INTERVAL -> {
+                FrameIntervalEditDialog(
+                    initialValueMs = settings.frameIntervalMs,
+                    onValueChange = onUpdateFrameIntervalMs,
+                    onDismiss = { editingCaptureParam = null }
+                )
+            }
+            EditableCaptureParam.PORTRAIT_ASPECT -> {
+                AspectRatioEditDialog(
+                    title = captureParam.label,
+                    testTagPrefix = captureParam.testTag,
+                    initialWidth = settings.portraitAspectWidth,
+                    initialHeight = settings.portraitAspectHeight,
+                    onRatioChange = onUpdatePortraitAspectRatio,
+                    onDismiss = { editingCaptureParam = null }
+                )
+            }
+            EditableCaptureParam.LANDSCAPE_ASPECT -> {
+                AspectRatioEditDialog(
+                    title = captureParam.label,
+                    testTagPrefix = captureParam.testTag,
+                    initialWidth = settings.landscapeAspectWidth,
+                    initialHeight = settings.landscapeAspectHeight,
+                    onRatioChange = onUpdateLandscapeAspectRatio,
+                    onDismiss = { editingCaptureParam = null }
+                )
+            }
+        }
     }
 }
 
@@ -868,6 +968,186 @@ private fun EncodingParamEditDialog(
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("edit_${param.testTag}_done")
+            ) {
+                Text(
+                    text = "Done",
+                    color = FrameScopeColors.SelectionBlue,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    )
+}
+
+@Composable
+private fun FrameIntervalEditDialog(
+    initialValueMs: Float,
+    onValueChange: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var text by remember {
+        mutableStateOf(
+            String.format(Locale.US, "%.2f", initialValueMs)
+                .trimEnd('0')
+                .trimEnd('.')
+        )
+    }
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FrameScopeColors.BackgroundSecondary,
+        shape = RoundedCornerShape(18.dp),
+        title = {
+            Text(
+                text = "Frame Interval",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = FrameScopeColors.TextPrimary
+            )
+        },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { raw ->
+                    val filtered = raw.filter { it.isDigit() || it == '.' }
+                    if (filtered.count { it == '.' } <= 1) {
+                        text = filtered
+                        val parsed = filtered.toFloatOrNull()
+                        if (parsed != null && parsed in 1f..1000f) {
+                            onValueChange(parsed)
+                        }
+                    }
+                },
+                singleLine = true,
+                suffix = {
+                    Text(
+                        text = "ms/frame",
+                        color = FrameScopeColors.TextSecondary
+                    )
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { onDismiss() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .testTag("edit_frame_interval_input")
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("edit_frame_interval_done")
+            ) {
+                Text(
+                    text = "Done",
+                    color = FrameScopeColors.SelectionBlue,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    )
+}
+
+@Composable
+private fun AspectRatioEditDialog(
+    title: String,
+    testTagPrefix: String,
+    initialWidth: Int,
+    initialHeight: Int,
+    onRatioChange: (Int, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var widthText by remember(testTagPrefix) { mutableStateOf(initialWidth.toString()) }
+    var heightText by remember(testTagPrefix) { mutableStateOf(initialHeight.toString()) }
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(testTagPrefix) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FrameScopeColors.BackgroundSecondary,
+        shape = RoundedCornerShape(18.dp),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = FrameScopeColors.TextPrimary
+            )
+        },
+        text = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = widthText,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }
+                        widthText = digits
+                        val w = digits.toIntOrNull()
+                        val h = heightText.toIntOrNull()
+                        if (w != null && w >= 1 && h != null && h >= 1) {
+                            onRatioChange(w, h)
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Next
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester)
+                        .testTag("edit_${testTagPrefix}_width_input")
+                )
+                Text(
+                    text = ":",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = FrameScopeColors.TextPrimary
+                )
+                OutlinedTextField(
+                    value = heightText,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }
+                        heightText = digits
+                        val w = widthText.toIntOrNull()
+                        val h = digits.toIntOrNull()
+                        if (w != null && w >= 1 && h != null && h >= 1) {
+                            onRatioChange(w, h)
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { onDismiss() }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("edit_${testTagPrefix}_height_input")
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("edit_${testTagPrefix}_done")
             ) {
                 Text(
                     text = "Done",
