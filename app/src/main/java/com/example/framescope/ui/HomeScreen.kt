@@ -334,12 +334,12 @@ fun HomeScreen(
                     )
                     EncodingParametersSection(
                         settings = settings,
+                        maxDisplayFps = displayInfo.refreshRateHz,
                         enabled = controlsEnabled,
                         onUpdateIFrameInterval = viewModel::setIFrameIntervalSeconds,
                         onUpdateKeyframeInterval = viewModel::setKeyframeIntervalSeconds,
                         onUpdateIdrInterval = viewModel::setIdrIntervalSeconds,
                         onUpdateBFrames = viewModel::setBFrames,
-                        onUpdateFrameIntervalMs = viewModel::setFrameIntervalMs,
                         onUpdatePortraitAspectRatio = viewModel::setPortraitAspectRatio,
                         onUpdateLandscapeAspectRatio = viewModel::setLandscapeAspectRatio,
                         onUpdateBitrateMbps = viewModel::setBitrateMbps
@@ -659,7 +659,6 @@ private enum class EditableCaptureParam(
     val label: String,
     val testTag: String
 ) {
-    FRAME_INTERVAL("Frame Interval", "frame_interval"),
     PORTRAIT_ASPECT("Portrait Aspect Ratio", "portrait_aspect"),
     LANDSCAPE_ASPECT("Landscape Aspect Ratio", "landscape_aspect")
 }
@@ -667,25 +666,18 @@ private enum class EditableCaptureParam(
 @Composable
 private fun EncodingParametersSection(
     settings: AppSettings,
+    maxDisplayFps: Int,
     enabled: Boolean,
     onUpdateIFrameInterval: (Int) -> Unit,
     onUpdateKeyframeInterval: (Int) -> Unit,
     onUpdateIdrInterval: (Int) -> Unit,
     onUpdateBFrames: (Int) -> Unit,
-    onUpdateFrameIntervalMs: (Float) -> Unit,
     onUpdatePortraitAspectRatio: (Int, Int) -> Unit,
     onUpdateLandscapeAspectRatio: (Int, Int) -> Unit,
     onUpdateBitrateMbps: (Int) -> Unit
 ) {
     var editingParam by remember { mutableStateOf<EditableEncodingParam?>(null) }
     var editingCaptureParam by remember { mutableStateOf<EditableCaptureParam?>(null) }
-
-    val frameIntervalLabel = remember(settings.frameIntervalMs) {
-        String.format(Locale.US, "%.2f", settings.frameIntervalMs)
-            .trimEnd('0')
-            .trimEnd('.')
-            .let { "$it ms/frame" }
-    }
 
     NeumorphicGlassCard(
         cornerRadius = 20.dp,
@@ -740,13 +732,36 @@ private fun EncodingParametersSection(
                 thickness = 0.5.dp,
                 color = FrameScopeColors.BorderSubtle
             )
-            CompactEditableParamRow(
-                label = EditableCaptureParam.FRAME_INTERVAL.label,
-                valueText = frameIntervalLabel,
-                enabled = enabled,
-                editTestTag = "edit_frame_interval_button",
-                onEditClick = { editingCaptureParam = EditableCaptureParam.FRAME_INTERVAL }
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+                    .testTag("fps_display_driven_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "FPS",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = FrameScopeColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Display-Driven • ${maxDisplayFps} FPS",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = FrameScopeColors.SelectionBlue,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             HorizontalDivider(
                 thickness = 0.5.dp,
                 color = FrameScopeColors.BorderSubtle
@@ -842,13 +857,6 @@ private fun EncodingParametersSection(
 
     editingCaptureParam?.let { captureParam ->
         when (captureParam) {
-            EditableCaptureParam.FRAME_INTERVAL -> {
-                FrameIntervalEditDialog(
-                    initialValueMs = settings.frameIntervalMs,
-                    onValueChange = onUpdateFrameIntervalMs,
-                    onDismiss = { editingCaptureParam = null }
-                )
-            }
             EditableCaptureParam.PORTRAIT_ASPECT -> {
                 AspectRatioEditDialog(
                     title = captureParam.label,
@@ -997,85 +1005,6 @@ private fun EncodingParamEditDialog(
 }
 
 @Composable
-private fun FrameIntervalEditDialog(
-    initialValueMs: Float,
-    onValueChange: (Float) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var text by remember {
-        mutableStateOf(
-            String.format(Locale.US, "%.2f", initialValueMs)
-                .trimEnd('0')
-                .trimEnd('.')
-        )
-    }
-    val focusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = FrameScopeColors.BackgroundSecondary,
-        shape = RoundedCornerShape(18.dp),
-        title = {
-            Text(
-                text = "Frame Interval",
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = FrameScopeColors.TextPrimary
-            )
-        },
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { raw ->
-                    val filtered = raw.filter { it.isDigit() || it == '.' }
-                    if (filtered.count { it == '.' } <= 1) {
-                        text = filtered
-                        val parsed = filtered.toFloatOrNull()
-                        if (parsed != null && parsed in 1f..1000f) {
-                            onValueChange(parsed)
-                        }
-                    }
-                },
-                singleLine = true,
-                suffix = {
-                    Text(
-                        text = "ms/frame",
-                        color = FrameScopeColors.TextSecondary
-                    )
-                },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Decimal,
-                    imeAction = ImeAction.Done
-                ),
-                keyboardActions = KeyboardActions(onDone = { onDismiss() }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester)
-                    .testTag("edit_frame_interval_input")
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("edit_frame_interval_done")
-            ) {
-                Text(
-                    text = "Done",
-                    color = FrameScopeColors.SelectionBlue,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-    )
-}
-
-@Composable
 private fun AspectRatioEditDialog(
     title: String,
     testTagPrefix: String,
@@ -1188,9 +1117,12 @@ private fun readDisplayMetrics(context: Context): DeviceDisplayInfo {
     val bounds = windowManager.maximumWindowMetrics.bounds
     val densityDpi = context.resources.displayMetrics.densityDpi
     val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-    val refreshRate = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate
+    val defaultDisplay = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+    val refreshRate = defaultDisplay?.supportedModes
+        ?.maxOfOrNull { it.refreshRate }
         ?.toInt()
         ?.coerceAtLeast(1)
+        ?: defaultDisplay?.refreshRate?.toInt()?.coerceAtLeast(1)
         ?: 60
     return DeviceDisplayInfo(
         widthPx = bounds.width().coerceAtLeast(16),

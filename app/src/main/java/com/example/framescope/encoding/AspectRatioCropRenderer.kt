@@ -32,13 +32,8 @@ class AspectRatioCropRenderer(
     initialSourceWidth: Int,
     initialSourceHeight: Int,
     initialRotationQuarterTurns: Int = 0,
-    frameIntervalMs: Float,
     private val onFatalError: (Throwable) -> Unit
 ) {
-    private val frameIntervalNs: Long = (frameIntervalMs.toDouble() * 1_000_000.0)
-        .toLong()
-        .coerceAtLeast(1_000_000L)
-
     private val paused = AtomicBoolean(false)
     private val stopped = AtomicBoolean(false)
     private val errorReported = AtomicBoolean(false)
@@ -73,7 +68,6 @@ class AspectRatioCropRenderer(
     private var uTexMatrixLoc: Int = -1
 
     private val stMatrix = FloatArray(16)
-    private var lastSubmittedTimestampNs: Long = Long.MIN_VALUE
 
     private val vertexBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(QUAD_VERTICES.size * 4)
@@ -165,12 +159,6 @@ class AspectRatioCropRenderer(
             if (paused.get()) return
 
             val timestampNs = st.timestamp
-            if (lastSubmittedTimestampNs != Long.MIN_VALUE &&
-                timestampNs > lastSubmittedTimestampNs &&
-                (timestampNs - lastSubmittedTimestampNs) < frameIntervalNs
-            ) {
-                return
-            }
 
             if (cropDirty) {
                 cropDirty = false
@@ -205,7 +193,6 @@ class AspectRatioCropRenderer(
 
             if (timestampNs > 0L) {
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, timestampNs)
-                lastSubmittedTimestampNs = timestampNs
             }
             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
         } catch (t: Throwable) {

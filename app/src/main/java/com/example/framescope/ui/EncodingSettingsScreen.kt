@@ -1,5 +1,7 @@
 package com.example.framescope.ui
 
+import android.hardware.display.DisplayManager
+import android.view.Display
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -145,6 +147,17 @@ fun EncodingSettingsScreen(
     onBack: () -> Unit
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val maxDisplayFps = androidx.compose.runtime.remember(context) {
+        val dm = context.getSystemService(DisplayManager::class.java)
+        val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+        display?.supportedModes
+            ?.maxOfOrNull { it.refreshRate }
+            ?.toInt()
+            ?.coerceAtLeast(1)
+            ?: display?.refreshRate?.toInt()?.coerceAtLeast(1)
+            ?: 60
+    }
 
     AeroGlassBackground {
         Scaffold(
@@ -202,6 +215,7 @@ fun EncodingSettingsScreen(
                         val resolvedSpec = when (spec.title) {
                             "Bitrate Mode" -> spec.copy(value = "CBR • ${settings.bitrateMbps} Mbps")
                             "Bitrate (Start / Peak / Max)" -> spec.copy(value = "${settings.bitrateMbps} Mbps")
+                            "Frame Rate (FPS)" -> spec.copy(value = "Display-Driven • ${maxDisplayFps} FPS")
                             "I-Frame Interval" -> spec.copy(value = "${settings.iFrameIntervalSeconds} seconds")
                             "Keyframe Interval" -> spec.copy(value = "${settings.keyframeIntervalSeconds} seconds")
                             "IDR Interval" -> spec.copy(value = "${settings.idrIntervalSeconds} seconds")

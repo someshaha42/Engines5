@@ -236,14 +236,17 @@ class EncodingForegroundService : Service() {
                 EXTRA_ASPECT_HEIGHT,
                 if (orientation == RecordingOrientation.PORTRAIT) EncodingSpec.DEFAULT_PORTRAIT_ASPECT_HEIGHT else EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_HEIGHT
             ).coerceAtLeast(1)
-            val frameIntervalMs = intent.getFloatExtra(
-                EXTRA_FRAME_INTERVAL_MS,
-                EncodingSpec.DEFAULT_FRAME_INTERVAL_MS
-            ).coerceIn(1f, 1000f)
+            val dmForRate = getSystemService(DisplayManager::class.java)
+            val defaultDisplay = dmForRate?.getDisplay(Display.DEFAULT_DISPLAY)
+            val maxHardwareFps = defaultDisplay?.supportedModes
+                ?.maxOfOrNull { it.refreshRate }
+                ?.roundToInt()
+                ?.coerceAtLeast(1)
+                ?: defaultDisplay?.refreshRate?.roundToInt()?.coerceAtLeast(1)
+                ?: intent.getIntExtra(EXTRA_FRAME_RATE, 60).coerceAtLeast(1)
             val density = intent.getIntExtra(EXTRA_DENSITY, 0)
             val bitrate = intent.getIntExtra(EXTRA_BITRATE, tab.defaultBitrateMbps * 1_000_000)
-            val intervalDerivedFps = (1000.0 / frameIntervalMs.toDouble()).roundToInt().coerceIn(1, 240)
-            val preferredFrameRate = intervalDerivedFps
+            val preferredFrameRate = maxHardwareFps
             val outputPath = intent.getStringExtra(EXTRA_OUTPUT_PATH)
                 ?: error("Output MP4 path is missing.")
             val showBorder = intent.getBooleanExtra(EXTRA_SHOW_BORDER, false)
@@ -359,7 +362,6 @@ class EncodingForegroundService : Service() {
                 initialSourceWidth = liveDisplayWidth,
                 initialSourceHeight = liveDisplayHeight,
                 initialRotationQuarterTurns = initialRotationDelta,
-                frameIntervalMs = frameIntervalMs,
                 onFatalError = { err ->
                     stopRecording(fatalError = err.message ?: "Crop renderer error")
                 }
