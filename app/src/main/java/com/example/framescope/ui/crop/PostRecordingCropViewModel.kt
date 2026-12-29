@@ -452,7 +452,7 @@ class PostRecordingCropViewModel(
                     allowLosslessPassthrough = true,
                     mainVolume = 1f,
                     destinationFile = destinationFile,
-                    highQualityMode = true,
+                    highQualityMode = false,
                     onProgress = { progress, statusText ->
                         _uiState.update { state ->
                             if (state.saveState is PostRecordingSaveState.Saving) {

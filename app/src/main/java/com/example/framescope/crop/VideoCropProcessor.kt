@@ -187,7 +187,7 @@ object VideoCropProcessor {
                 accOutUs += (segRangesUs[i].second - segRangesUs[i].first).coerceAtLeast(1_000L)
             }
 
-            val targetContainer = VideoContainerFormat.MP4
+            val targetContainer = formatOption.container
             val isFullCrop = cropRect.left <= 0.002f &&
                 cropRect.top <= 0.002f &&
                 cropRect.right >= 0.998f &&
@@ -243,7 +243,7 @@ object VideoCropProcessor {
                 } else {
                     null
                 }
-            }.getOrNull() ?: if (highQualityMode) 1 else UNIFORM_KEY_FRAME_INTERVAL_SEC
+            }.getOrNull() ?: UNIFORM_KEY_FRAME_INTERVAL_SEC
 
             val expectedCropW = ((cropRect.widthFraction * media.displayWidth).roundToInt())
                 .coerceIn(1, media.displayWidth)
@@ -528,7 +528,7 @@ object VideoCropProcessor {
                 rotationDegrees = media.rotationDegrees,
                 outputWidth = activeEncoderSpec.width,
                 outputHeight = activeEncoderSpec.height,
-                useNearestFiltering = !highQualityMode && isExactUnscaledCrop && pipOverlays.isEmpty(),
+                useNearestFiltering = isExactUnscaledCrop && pipOverlays.isEmpty(),
                 pipOverlays = pipOverlays
             )
             glContext.makeCurrent()
@@ -1306,9 +1306,9 @@ object VideoCropProcessor {
                         height = (requestedHeight and 15.inv()).coerceAtLeast(16),
                         frameRate = frameRate,
                         bitrateBps = requestedBitrateBps,
-                        bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                        bitrateMode = null,
                         preferredComplexity = null,
-                        preferredOperatingRate = (frameRate * 4).coerceIn(120, 240),
+                        preferredOperatingRate = null,
                         highQualityMode = highQualityMode
                     )
                 }
