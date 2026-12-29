@@ -46,6 +46,13 @@ class NativeDisplayCapture(
         )
     }
 
+    fun resize(width: Int, height: Int, densityDpi: Int) {
+        if (width < 16 || height < 16) return
+        runCatching {
+            virtualDisplay?.resize(width, height, densityDpi)
+        }
+    }
+
     fun pause() {
         runCatching { virtualDisplay?.setSurface(null) }
     }

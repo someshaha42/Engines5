@@ -31,6 +31,7 @@ class AspectRatioCropRenderer(
     private val outputHeight: Int,
     initialSourceWidth: Int,
     initialSourceHeight: Int,
+    initialRotationQuarterTurns: Int = 0,
     frameIntervalMs: Float,
     private val onFatalError: (Throwable) -> Unit
 ) {
@@ -47,6 +48,9 @@ class AspectRatioCropRenderer(
 
     @Volatile
     private var sourceHeight: Int = initialSourceHeight.coerceAtLeast(16)
+
+    @Volatile
+    private var rotationQuarterTurns: Int = ((initialRotationQuarterTurns % 4) + 4) % 4
 
     @Volatile
     private var cropDirty: Boolean = true
@@ -102,7 +106,7 @@ class AspectRatioCropRenderer(
             try {
                 initEgl()
                 initGlResources()
-                updateCropTexCoords(sourceWidth, sourceHeight)
+                updateCropTexCoords(sourceWidth, sourceHeight, rotationQuarterTurns)
 
                 val st = SurfaceTexture(textureId).apply {
                     setDefaultBufferSize(sourceWidth, sourceHeight)
@@ -124,17 +128,29 @@ class AspectRatioCropRenderer(
         }
     }
 
-    fun updateSourceSize(width: Int, height: Int) {
-        if (width < 16 || height < 16) return
-        if (sourceWidth == width && sourceHeight == height) return
-        sourceWidth = width
-        sourceHeight = height
+    fun updateSourceAndRotation(width: Int, height: Int, rotationQuarterTurns: Int) {
+        val safeW = if (width >= 16) width else sourceWidth
+        val safeH = if (height >= 16) height else sourceHeight
+        val normalizedTurns = ((rotationQuarterTurns % 4) + 4) % 4
+        if (sourceWidth == safeW && sourceHeight == safeH && this.rotationQuarterTurns == normalizedTurns) {
+            return
+        }
+        val sizeChanged = sourceWidth != safeW || sourceHeight != safeH
+        sourceWidth = safeW
+        sourceHeight = safeH
+        this.rotationQuarterTurns = normalizedTurns
         cropDirty = true
-        renderHandler?.post {
-            if (!stopped.get()) {
-                runCatching { surfaceTexture?.setDefaultBufferSize(width, height) }
+        if (sizeChanged) {
+            renderHandler?.post {
+                if (!stopped.get()) {
+                    runCatching { surfaceTexture?.setDefaultBufferSize(safeW, safeH) }
+                }
             }
         }
+    }
+
+    fun updateRotation(rotationQuarterTurns: Int) {
+        updateSourceAndRotation(sourceWidth, sourceHeight, rotationQuarterTurns)
     }
 
     fun setPaused(isPaused: Boolean) {
@@ -158,7 +174,7 @@ class AspectRatioCropRenderer(
 
             if (cropDirty) {
                 cropDirty = false
-                updateCropTexCoords(sourceWidth, sourceHeight)
+                updateCropTexCoords(sourceWidth, sourceHeight, rotationQuarterTurns)
             }
 
             st.getTransformMatrix(stMatrix)
@@ -200,11 +216,16 @@ class AspectRatioCropRenderer(
     }
 
     /**
-     * Pure center-crop UV calculation: keeps source pixels at exact 1:1 aspect ratio
-     * matching [outputWidth]:[outputHeight] without filling, fitting, or stretching.
+     * Pure center-crop UV calculation with counter-rotation to keep the recorded video
+     * strictly locked to the target orientation without following the system sensor,
+     * and without filling, fitting, or stretching.
      */
-    private fun updateCropTexCoords(srcW: Int, srcH: Int) {
-        val srcRatio = srcW.toFloat() / srcH.toFloat()
+    private fun updateCropTexCoords(srcW: Int, srcH: Int, quarterTurns: Int) {
+        val swapAxes = (quarterTurns and 1) == 1
+        val effSrcW = if (swapAxes) srcH else srcW
+        val effSrcH = if (swapAxes) srcW else srcH
+
+        val srcRatio = effSrcW.toFloat() / effSrcH.toFloat()
         val dstRatio = outputWidth.toFloat() / outputHeight.toFloat()
 
         val scaleX: Float
@@ -219,16 +240,28 @@ class AspectRatioCropRenderer(
             scaleY = (srcRatio / dstRatio).coerceIn(0f, 1f)
         }
 
-        val uMin = (1f - scaleX) * 0.5f
-        val uMax = uMin + scaleX
-        val vMin = (1f - scaleY) * 0.5f
-        val vMax = vMin + scaleY
+        val lxMin = (1f - scaleX) * 0.5f
+        val lxMax = lxMin + scaleX
+        val lyMin = (1f - scaleY) * 0.5f
+        val lyMax = lyMin + scaleY
+
+        fun mapRotated(lx: Float, ly: Float): Pair<Float, Float> = when (quarterTurns) {
+            1 -> (1f - ly) to lx
+            2 -> (1f - lx) to (1f - ly)
+            3 -> ly to (1f - lx)
+            else -> lx to ly
+        }
 
         // Matches GL_TRIANGLE_STRIP vertex order: BL, BR, TL, TR
-        texCoordArray[0] = uMin; texCoordArray[1] = vMin
-        texCoordArray[2] = uMax; texCoordArray[3] = vMin
-        texCoordArray[4] = uMin; texCoordArray[5] = vMax
-        texCoordArray[6] = uMax; texCoordArray[7] = vMax
+        val (blU, blV) = mapRotated(lxMin, lyMin)
+        val (brU, brV) = mapRotated(lxMax, lyMin)
+        val (tlU, tlV) = mapRotated(lxMin, lyMax)
+        val (trU, trV) = mapRotated(lxMax, lyMax)
+
+        texCoordArray[0] = blU; texCoordArray[1] = blV
+        texCoordArray[2] = brU; texCoordArray[3] = brV
+        texCoordArray[4] = tlU; texCoordArray[5] = tlV
+        texCoordArray[6] = trU; texCoordArray[7] = trV
 
         texCoordBuffer.position(0)
         texCoordBuffer.put(texCoordArray)

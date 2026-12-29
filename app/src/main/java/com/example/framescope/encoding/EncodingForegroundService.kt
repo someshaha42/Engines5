@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -19,6 +20,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.view.Display
+import android.view.Surface
+import android.view.WindowManager
 import android.widget.RemoteViews
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
@@ -104,6 +108,8 @@ class EncodingForegroundService : Service() {
     private var audioCapture: NativeAudioCapture? = null
     private var cropRenderer: AspectRatioCropRenderer? = null
     private var displayCapture: NativeDisplayCapture? = null
+    private var displayManager: DisplayManager? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
     private var currentOutputPath: String? = null
     @Volatile
     private var currentSessionId: String? = null
@@ -335,12 +341,24 @@ class EncodingForegroundService : Service() {
             val dCapture = NativeDisplayCapture(mediaProjection)
             displayCapture = dCapture
 
+            val dm = getSystemService(DisplayManager::class.java)
+            displayManager = dm
+            val wm = getSystemService(WindowManager::class.java)
+            val liveBounds = wm?.maximumWindowMetrics?.bounds
+            val liveDisplayWidth = (liveBounds?.width() ?: sourceWidth).coerceAtLeast(16)
+            val liveDisplayHeight = (liveBounds?.height() ?: sourceHeight).coerceAtLeast(16)
+            val initialRotation = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+            val naturalIsLandscape = isNaturalDisplayLandscape(liveDisplayWidth, liveDisplayHeight, initialRotation)
+            val targetBaseRotation = resolveLockedBaseRotation(orientation, naturalIsLandscape)
+            val initialRotationDelta = ((initialRotation - targetBaseRotation) + 4) % 4
+
             val cRenderer = AspectRatioCropRenderer(
                 outputSurface = vEncoder.inputSurface,
                 outputWidth = targetWidth,
                 outputHeight = targetHeight,
-                initialSourceWidth = sourceWidth,
-                initialSourceHeight = sourceHeight,
+                initialSourceWidth = liveDisplayWidth,
+                initialSourceHeight = liveDisplayHeight,
+                initialRotationQuarterTurns = initialRotationDelta,
                 frameIntervalMs = frameIntervalMs,
                 onFatalError = { err ->
                     stopRecording(fatalError = err.message ?: "Crop renderer error")
@@ -350,10 +368,35 @@ class EncodingForegroundService : Service() {
                 it.start()
             }
 
+            val mainHandler = Handler(Looper.getMainLooper())
+            val dListener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = Unit
+                override fun onDisplayChanged(displayId: Int) {
+                    if (displayId != Display.DEFAULT_DISPLAY) return
+                    val currentRot = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+                    val delta = ((currentRot - targetBaseRotation) + 4) % 4
+                    val updatedBounds = wm?.maximumWindowMetrics?.bounds
+                    val w = updatedBounds?.width() ?: 0
+                    val h = updatedBounds?.height() ?: 0
+                    if (w >= 16 && h >= 16) {
+                        dCapture.resize(w, h, density)
+                        cRenderer.updateSourceAndRotation(w, h, delta)
+                    } else {
+                        cRenderer.updateRotation(delta)
+                    }
+                }
+            }
+            displayListener = dListener
+            dm?.registerDisplayListener(dListener, mainHandler)
+
             val callback = object : MediaProjection.Callback() {
                 override fun onCapturedContentResize(newWidth: Int, newHeight: Int) {
-                    cRenderer.updateSourceSize(newWidth, newHeight)
-                    dCapture.resizeHandler?.onCaptureSizeChanged(newWidth, newHeight)
+                    val currentRot = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+                    val delta = ((currentRot - targetBaseRotation) + 4) % 4
+                    dCapture.resize(newWidth, newHeight, density)
+                    cRenderer.updateSourceAndRotation(newWidth, newHeight, delta)
+                    rotationCoordinator.updateInputSize(newWidth, newHeight)
                 }
 
                 override fun onStop() {
@@ -361,11 +404,11 @@ class EncodingForegroundService : Service() {
                 }
             }
             projectionCallback = callback
-            mediaProjection.registerCallback(callback, Handler(Looper.getMainLooper()))
+            mediaProjection.registerCallback(callback, mainHandler)
 
             dCapture.start(
-                width = sourceWidth,
-                height = sourceHeight,
+                width = liveDisplayWidth,
+                height = liveDisplayHeight,
                 densityDpi = density,
                 encoderSurface = cRenderer.inputSurface,
                 orientation = orientation,
@@ -467,6 +510,21 @@ class EncodingForegroundService : Service() {
         }
     }
 
+    private fun isNaturalDisplayLandscape(width: Int, height: Int, rotation: Int): Boolean {
+        val isRotatedOdd = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+        return if (isRotatedOdd) height >= width else width > height
+    }
+
+    private fun resolveLockedBaseRotation(
+        orientation: RecordingOrientation,
+        naturalIsLandscape: Boolean
+    ): Int {
+        return when (orientation) {
+            RecordingOrientation.PORTRAIT -> if (naturalIsLandscape) Surface.ROTATION_90 else Surface.ROTATION_0
+            RecordingOrientation.LANDSCAPE -> if (naturalIsLandscape) Surface.ROTATION_0 else Surface.ROTATION_90
+        }
+    }
+
     private fun resolveNativeAudioFormat(): Pair<Int, Int> {
         val am = getSystemService(AUDIO_SERVICE) as? AudioManager
         val mixerRate = am?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
@@ -522,6 +580,12 @@ class EncodingForegroundService : Service() {
         try {
             var hasSamples = false
             synchronized(teardownLock) {
+                displayListener?.let { listener ->
+                    runCatching { displayManager?.unregisterDisplayListener(listener) }
+                }
+                displayListener = null
+                displayManager = null
+
                 runCatching { displayCapture?.stop() }
                 displayCapture = null
 
