@@ -72,12 +72,12 @@ internal data class FixedEncodingSpecItem(
 internal val COMMON_SPEC_ITEMS = listOf(
     FixedEncodingSpecItem(
         title = "Bitrate Mode",
-        value = "CBR • 1:1 • 30 Mbps",
+        value = "CBR • Hardware Max",
         icon = Icons.Rounded.Tune
     ),
     FixedEncodingSpecItem(
-        title = "Bitrate (Start / Peak / Max)",
-        value = "30 Mbps",
+        title = "Bitrate",
+        value = "Hardware Max",
         icon = Icons.Rounded.Speed
     ),
     FixedEncodingSpecItem(
@@ -207,16 +207,19 @@ fun EncodingSettingsScreen(
                         .widthIn(max = 700.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    val maxHardwareBitrateMbps = androidx.compose.runtime.remember(settings.videoCodec) {
+                        EncodingSpec.queryMaxHardwareBitrateBps(settings.videoCodec.mimeType) / 1_000_000f
+                    }
                     ActiveCodecHeaderCard(
                         codec = settings.videoCodec,
-                        bitrateMbps = settings.bitrateMbps
+                        bitrateMbps = maxHardwareBitrateMbps
                     )
 
-                    val bitrateLabel = "${EncodingSpec.formatBitrateMbps(settings.bitrateMbps)} Mbps"
+                    val bitrateLabel = "${EncodingSpec.formatBitrateMbps(maxHardwareBitrateMbps)} Mbps"
                     COMMON_SPEC_ITEMS.forEach { spec ->
                         val resolvedSpec = when (spec.title) {
-                            "Bitrate Mode" -> spec.copy(value = "CBR • 1:1 • $bitrateLabel")
-                            "Bitrate (Start / Peak / Max)" -> spec.copy(value = bitrateLabel)
+                            "Bitrate Mode" -> spec.copy(value = "CBR • Hardware Max")
+                            "Bitrate" -> spec.copy(value = "Max • $bitrateLabel")
                             "Frame Rate (FPS)" -> spec.copy(value = "Display-Driven • ${maxDisplayFps} FPS")
                             "I-Frame Interval" -> spec.copy(value = "${settings.iFrameIntervalSeconds} seconds")
                             "Keyframe Interval" -> spec.copy(value = "${settings.keyframeIntervalSeconds} seconds")

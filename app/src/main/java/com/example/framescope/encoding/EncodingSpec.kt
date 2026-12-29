@@ -1,6 +1,7 @@
 package com.example.framescope.encoding
 
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import java.util.Locale
 
@@ -31,6 +32,37 @@ object EncodingSpec {
             .trimEnd('0')
             .trimEnd('.')
             .ifEmpty { "0" }
+    }
+
+    /**
+     * Queries the device's highest-priority hardware-accelerated Surface encoder for its
+     * exact maximum supported bitrate (no app-side minimum/maximum limits).
+     */
+    fun queryMaxHardwareBitrateBps(mimeType: String = EncodingTab.H265.mimeType): Int {
+        val infos = runCatching { MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos }
+            .getOrNull() ?: return DEFAULT_BITRATE_BPS
+
+        val bestUpper = infos
+            .asSequence()
+            .filter { info ->
+                !info.isAlias &&
+                    info.isEncoder &&
+                    info.isHardwareAccelerated &&
+                    !info.isSoftwareOnly &&
+                    info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
+            }
+            .sortedByDescending { if (it.isVendor) 1 else 0 }
+            .mapNotNull { info ->
+                val caps = runCatching { info.getCapabilitiesForType(mimeType) }.getOrNull()
+                    ?: return@mapNotNull null
+                if (MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface !in caps.colorFormats) {
+                    return@mapNotNull null
+                }
+                caps.videoCapabilities?.bitrateRange?.upper?.takeIf { it > 0 }
+            }
+            .maxOrNull()
+
+        return bestUpper ?: DEFAULT_BITRATE_BPS
     }
     const val DEFAULT_I_FRAME_INTERVAL_SECONDS = 5
     const val DEFAULT_KEYFRAME_INTERVAL_SECONDS = 5

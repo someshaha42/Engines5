@@ -245,7 +245,7 @@ class EncodingForegroundService : Service() {
                 ?: defaultDisplay?.refreshRate?.roundToInt()?.coerceAtLeast(1)
                 ?: intent.getIntExtra(EXTRA_FRAME_RATE, 60).coerceAtLeast(1)
             val density = intent.getIntExtra(EXTRA_DENSITY, 0)
-            val bitrate = intent.getIntExtra(EXTRA_BITRATE, EncodingSpec.DEFAULT_BITRATE_BPS)
+            val bitrate = EncodingSpec.queryMaxHardwareBitrateBps(tab.mimeType)
             val preferredFrameRate = maxHardwareFps
             val outputPath = intent.getStringExtra(EXTRA_OUTPUT_PATH)
                 ?: error("Output MP4 path is missing.")
