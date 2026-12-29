@@ -2,6 +2,7 @@ package com.example.framescope.ui
 
 import android.hardware.display.DisplayManager
 import android.view.Display
+import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,6 +59,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.framescope.R
 import com.example.framescope.encoding.EncodingSpec
 import com.example.framescope.encoding.EncodingTab
+import com.example.framescope.encoding.getLandscapeDimensions
+import com.example.framescope.encoding.getPortraitDimensions
 import com.example.framescope.ui.components.AeroGlassBackground
 import com.example.framescope.ui.components.NeumorphicGlassCard
 import com.example.framescope.ui.components.NeumorphicIconButton
@@ -89,6 +92,16 @@ internal val COMMON_SPEC_ITEMS = listOf(
         title = "Frame Rate (FPS)",
         value = "Native Display-Driven Frame Capture (Unforced FPS)",
         icon = Icons.Rounded.Speed
+    ),
+    FixedEncodingSpecItem(
+        title = "Portrait Aspect Ratio",
+        value = "Display Max",
+        icon = Icons.Rounded.GridOn
+    ),
+    FixedEncodingSpecItem(
+        title = "Landscape Aspect Ratio",
+        value = "Display Max",
+        icon = Icons.Rounded.GridOn
     ),
     FixedEncodingSpecItem(
         title = "Color Standard",
@@ -159,6 +172,17 @@ fun EncodingSettingsScreen(
             ?: display?.refreshRate?.toInt()?.coerceAtLeast(1)
             ?: 60
     }
+    val displayBounds = androidx.compose.runtime.remember(context) {
+        val wm = context.getSystemService(WindowManager::class.java)
+        val b = wm?.maximumWindowMetrics?.bounds
+        (b?.width()?.coerceAtLeast(16) ?: 1080) to (b?.height()?.coerceAtLeast(16) ?: 2400)
+    }
+    val portraitMaxDims = androidx.compose.runtime.remember(displayBounds) {
+        getPortraitDimensions(displayBounds.first, displayBounds.second)
+    }
+    val landscapeMaxDims = androidx.compose.runtime.remember(displayBounds) {
+        getLandscapeDimensions(displayBounds.first, displayBounds.second)
+    }
 
     AeroGlassBackground {
         Scaffold(
@@ -217,10 +241,22 @@ fun EncodingSettingsScreen(
 
                     val bitrateLabel = "${EncodingSpec.formatBitrateMbps(maxHardwareBitrateMbps)} Mbps"
                     COMMON_SPEC_ITEMS.forEach { spec ->
+                        val portraitAspectLabel = if (settings.portraitAspectWidth <= 0 || settings.portraitAspectHeight <= 0) {
+                            "Max • ${portraitMaxDims.width}×${portraitMaxDims.height}"
+                        } else {
+                            "${settings.portraitAspectWidth}:${settings.portraitAspectHeight}"
+                        }
+                        val landscapeAspectLabel = if (settings.landscapeAspectWidth <= 0 || settings.landscapeAspectHeight <= 0) {
+                            "Max • ${landscapeMaxDims.width}×${landscapeMaxDims.height}"
+                        } else {
+                            "${settings.landscapeAspectWidth}:${settings.landscapeAspectHeight}"
+                        }
                         val resolvedSpec = when (spec.title) {
                             "Bitrate Mode" -> spec.copy(value = "CBR • Hardware Max")
                             "Bitrate" -> spec.copy(value = "Max • $bitrateLabel")
                             "Frame Rate (FPS)" -> spec.copy(value = "Display-Driven • ${maxDisplayFps} FPS")
+                            "Portrait Aspect Ratio" -> spec.copy(value = portraitAspectLabel)
+                            "Landscape Aspect Ratio" -> spec.copy(value = landscapeAspectLabel)
                             "I-Frame Interval" -> spec.copy(value = "${settings.iFrameIntervalSeconds} seconds")
                             "Keyframe Interval" -> spec.copy(value = "${settings.keyframeIntervalSeconds} seconds")
                             "IDR Interval" -> spec.copy(value = "${settings.idrIntervalSeconds} seconds")

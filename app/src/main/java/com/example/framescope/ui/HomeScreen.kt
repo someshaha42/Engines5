@@ -95,6 +95,9 @@ import com.example.framescope.encoding.EncodingSpec
 import com.example.framescope.encoding.EncodingTab
 import com.example.framescope.encoding.RecordingOrientation
 import com.example.framescope.encoding.RecordingSessionState
+import com.example.framescope.encoding.VideoDimensions
+import com.example.framescope.encoding.getLandscapeDimensions
+import com.example.framescope.encoding.getPortraitDimensions
 import com.example.framescope.ui.components.NeumorphicGlassCard
 import com.example.framescope.ui.components.NeumorphicIconButton
 import com.example.framescope.ui.components.SectionCard
@@ -333,9 +336,17 @@ fun HomeScreen(
                         enabled = controlsEnabled,
                         onSelect = viewModel::setOrientation
                     )
+                    val portraitMaxDims = remember(displayInfo) {
+                        getPortraitDimensions(displayInfo.widthPx, displayInfo.heightPx)
+                    }
+                    val landscapeMaxDims = remember(displayInfo) {
+                        getLandscapeDimensions(displayInfo.widthPx, displayInfo.heightPx)
+                    }
                     EncodingParametersSection(
                         settings = settings,
                         maxDisplayFps = displayInfo.refreshRateHz,
+                        portraitMaxDims = portraitMaxDims,
+                        landscapeMaxDims = landscapeMaxDims,
                         maxHardwareBitrateMbps = remember(settings.videoCodec) {
                             EncodingSpec.queryMaxHardwareBitrateBps(settings.videoCodec.mimeType) / 1_000_000f
                         },
@@ -669,6 +680,8 @@ private enum class EditableCaptureParam(
 private fun EncodingParametersSection(
     settings: AppSettings,
     maxDisplayFps: Int,
+    portraitMaxDims: VideoDimensions,
+    landscapeMaxDims: VideoDimensions,
     maxHardwareBitrateMbps: Float,
     enabled: Boolean,
     onUpdateIFrameInterval: (Int) -> Unit,
@@ -682,6 +695,18 @@ private fun EncodingParametersSection(
     var editingCaptureParam by remember { mutableStateOf<EditableCaptureParam?>(null) }
     val bitrateLabel = remember(maxHardwareBitrateMbps) {
         "${EncodingSpec.formatBitrateMbps(maxHardwareBitrateMbps)} Mbps"
+    }
+    val isPortraitMax = settings.portraitAspectWidth <= 0 || settings.portraitAspectHeight <= 0
+    val portraitAspectLabel = if (isPortraitMax) {
+        "Max • ${portraitMaxDims.width}×${portraitMaxDims.height}"
+    } else {
+        "${settings.portraitAspectWidth}:${settings.portraitAspectHeight}"
+    }
+    val isLandscapeMax = settings.landscapeAspectWidth <= 0 || settings.landscapeAspectHeight <= 0
+    val landscapeAspectLabel = if (isLandscapeMax) {
+        "Max • ${landscapeMaxDims.width}×${landscapeMaxDims.height}"
+    } else {
+        "${settings.landscapeAspectWidth}:${settings.landscapeAspectHeight}"
     }
 
     NeumorphicGlassCard(
@@ -773,7 +798,8 @@ private fun EncodingParametersSection(
             )
             CompactEditableParamRow(
                 label = EditableCaptureParam.PORTRAIT_ASPECT.label,
-                valueText = "${settings.portraitAspectWidth}:${settings.portraitAspectHeight}",
+                valueText = portraitAspectLabel,
+                valueColor = if (isPortraitMax) FrameScopeColors.SelectionBlue else FrameScopeColors.TextPrimary,
                 enabled = enabled,
                 editTestTag = "edit_portrait_aspect_button",
                 onEditClick = { editingCaptureParam = EditableCaptureParam.PORTRAIT_ASPECT }
@@ -784,7 +810,8 @@ private fun EncodingParametersSection(
             )
             CompactEditableParamRow(
                 label = EditableCaptureParam.LANDSCAPE_ASPECT.label,
-                valueText = "${settings.landscapeAspectWidth}:${settings.landscapeAspectHeight}",
+                valueText = landscapeAspectLabel,
+                valueColor = if (isLandscapeMax) FrameScopeColors.SelectionBlue else FrameScopeColors.TextPrimary,
                 enabled = enabled,
                 editTestTag = "edit_landscape_aspect_button",
                 onEditClick = { editingCaptureParam = EditableCaptureParam.LANDSCAPE_ASPECT }
@@ -912,7 +939,8 @@ private fun CompactEditableParamRow(
     valueText: String,
     enabled: Boolean,
     editTestTag: String,
-    onEditClick: () -> Unit
+    onEditClick: () -> Unit,
+    valueColor: Color = FrameScopeColors.TextPrimary
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -936,7 +964,7 @@ private fun CompactEditableParamRow(
                 fontFeatureSettings = "tnum",
                 fontWeight = FontWeight.SemiBold
             ),
-            color = FrameScopeColors.TextPrimary,
+            color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1038,8 +1066,12 @@ private fun AspectRatioEditDialog(
     onRatioChange: (Int, Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var widthText by remember(testTagPrefix) { mutableStateOf(initialWidth.toString()) }
-    var heightText by remember(testTagPrefix) { mutableStateOf(initialHeight.toString()) }
+    var widthText by remember(testTagPrefix) {
+        mutableStateOf(if (initialWidth > 0) initialWidth.toString() else "")
+    }
+    var heightText by remember(testTagPrefix) {
+        mutableStateOf(if (initialHeight > 0) initialHeight.toString() else "")
+    }
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(testTagPrefix) {
@@ -1112,6 +1144,21 @@ private fun AspectRatioEditDialog(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("edit_${testTagPrefix}_height_input")
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    onRatioChange(0, 0)
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("edit_${testTagPrefix}_max")
+            ) {
+                Text(
+                    text = "Max",
+                    color = FrameScopeColors.TextSecondary,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         },

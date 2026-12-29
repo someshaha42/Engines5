@@ -231,11 +231,11 @@ class EncodingForegroundService : Service() {
             val aspectW = intent.getIntExtra(
                 EXTRA_ASPECT_WIDTH,
                 if (orientation == RecordingOrientation.PORTRAIT) EncodingSpec.DEFAULT_PORTRAIT_ASPECT_WIDTH else EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_WIDTH
-            ).coerceAtLeast(1)
+            ).coerceAtLeast(0)
             val aspectH = intent.getIntExtra(
                 EXTRA_ASPECT_HEIGHT,
                 if (orientation == RecordingOrientation.PORTRAIT) EncodingSpec.DEFAULT_PORTRAIT_ASPECT_HEIGHT else EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_HEIGHT
-            ).coerceAtLeast(1)
+            ).coerceAtLeast(0)
             val dmForRate = getSystemService(DisplayManager::class.java)
             val defaultDisplay = dmForRate?.getDisplay(Display.DEFAULT_DISPLAY)
             val maxHardwareFps = defaultDisplay?.supportedModes
@@ -252,9 +252,15 @@ class EncodingForegroundService : Service() {
             val showBorder = intent.getBooleanExtra(EXTRA_SHOW_BORDER, false)
             val isRegion = intent.getBooleanExtra(EXTRA_IS_REGION, false)
 
+            val wm = getSystemService(WindowManager::class.java)
+            val liveBounds = wm?.maximumWindowMetrics?.bounds
+            val liveDisplayWidth = (liveBounds?.width() ?: sourceWidth).coerceAtLeast(16)
+            val liveDisplayHeight = (liveBounds?.height() ?: sourceHeight).coerceAtLeast(16)
+            val orientedSource = getOutputDimensions(orientation, liveDisplayWidth, liveDisplayHeight)
+
             val croppedDims = computeAspectCroppedDimensions(
-                sourceWidth = sourceWidth,
-                sourceHeight = sourceHeight,
+                sourceWidth = orientedSource.width,
+                sourceHeight = orientedSource.height,
                 aspectWidth = aspectW,
                 aspectHeight = aspectH
             )
@@ -346,10 +352,6 @@ class EncodingForegroundService : Service() {
 
             val dm = getSystemService(DisplayManager::class.java)
             displayManager = dm
-            val wm = getSystemService(WindowManager::class.java)
-            val liveBounds = wm?.maximumWindowMetrics?.bounds
-            val liveDisplayWidth = (liveBounds?.width() ?: sourceWidth).coerceAtLeast(16)
-            val liveDisplayHeight = (liveBounds?.height() ?: sourceHeight).coerceAtLeast(16)
             val initialRotation = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
             val naturalIsLandscape = isNaturalDisplayLandscape(liveDisplayWidth, liveDisplayHeight, initialRotation)
             val targetBaseRotation = resolveLockedBaseRotation(orientation, naturalIsLandscape)

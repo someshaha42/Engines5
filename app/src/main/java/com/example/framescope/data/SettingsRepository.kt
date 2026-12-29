@@ -33,10 +33,10 @@ class SettingsRepository(private val context: Context) {
         val IDR_INTERVAL = intPreferencesKey("idr_interval_seconds")
         val B_FRAMES = intPreferencesKey("b_frames")
         val FRAME_INTERVAL_MS = floatPreferencesKey("frame_interval_ms")
-        val PORTRAIT_ASPECT_W = intPreferencesKey("portrait_aspect_w")
-        val PORTRAIT_ASPECT_H = intPreferencesKey("portrait_aspect_h")
-        val LANDSCAPE_ASPECT_W = intPreferencesKey("landscape_aspect_w")
-        val LANDSCAPE_ASPECT_H = intPreferencesKey("landscape_aspect_h")
+        val PORTRAIT_ASPECT_W = intPreferencesKey("portrait_aspect_w_v2")
+        val PORTRAIT_ASPECT_H = intPreferencesKey("portrait_aspect_h_v2")
+        val LANDSCAPE_ASPECT_W = intPreferencesKey("landscape_aspect_w_v2")
+        val LANDSCAPE_ASPECT_H = intPreferencesKey("landscape_aspect_h_v2")
         val BITRATE_MBPS = floatPreferencesKey("bitrate_mbps_v2")
     }
 
@@ -64,10 +64,10 @@ class SettingsRepository(private val context: Context) {
             idrIntervalSeconds = (prefs[Keys.IDR_INTERVAL] ?: EncodingSpec.DEFAULT_IDR_INTERVAL_SECONDS).coerceAtLeast(1),
             bFrames = (prefs[Keys.B_FRAMES] ?: EncodingSpec.DEFAULT_B_FRAMES).coerceAtLeast(0),
             frameIntervalMs = (prefs[Keys.FRAME_INTERVAL_MS] ?: EncodingSpec.DEFAULT_FRAME_INTERVAL_MS).coerceIn(1f, 1000f),
-            portraitAspectWidth = (prefs[Keys.PORTRAIT_ASPECT_W] ?: EncodingSpec.DEFAULT_PORTRAIT_ASPECT_WIDTH).coerceAtLeast(1),
-            portraitAspectHeight = (prefs[Keys.PORTRAIT_ASPECT_H] ?: EncodingSpec.DEFAULT_PORTRAIT_ASPECT_HEIGHT).coerceAtLeast(1),
-            landscapeAspectWidth = (prefs[Keys.LANDSCAPE_ASPECT_W] ?: EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_WIDTH).coerceAtLeast(1),
-            landscapeAspectHeight = (prefs[Keys.LANDSCAPE_ASPECT_H] ?: EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_HEIGHT).coerceAtLeast(1)
+            portraitAspectWidth = (prefs[Keys.PORTRAIT_ASPECT_W] ?: EncodingSpec.DEFAULT_PORTRAIT_ASPECT_WIDTH).coerceAtLeast(0),
+            portraitAspectHeight = (prefs[Keys.PORTRAIT_ASPECT_H] ?: EncodingSpec.DEFAULT_PORTRAIT_ASPECT_HEIGHT).coerceAtLeast(0),
+            landscapeAspectWidth = (prefs[Keys.LANDSCAPE_ASPECT_W] ?: EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_WIDTH).coerceAtLeast(0),
+            landscapeAspectHeight = (prefs[Keys.LANDSCAPE_ASPECT_H] ?: EncodingSpec.DEFAULT_LANDSCAPE_ASPECT_HEIGHT).coerceAtLeast(0)
         )
     }
 
@@ -118,15 +118,15 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setPortraitAspectRatio(width: Int, height: Int) {
         context.settingsDataStore.edit {
-            it[Keys.PORTRAIT_ASPECT_W] = width.coerceAtLeast(1)
-            it[Keys.PORTRAIT_ASPECT_H] = height.coerceAtLeast(1)
+            it[Keys.PORTRAIT_ASPECT_W] = width.coerceAtLeast(0)
+            it[Keys.PORTRAIT_ASPECT_H] = height.coerceAtLeast(0)
         }
     }
 
     suspend fun setLandscapeAspectRatio(width: Int, height: Int) {
         context.settingsDataStore.edit {
-            it[Keys.LANDSCAPE_ASPECT_W] = width.coerceAtLeast(1)
-            it[Keys.LANDSCAPE_ASPECT_H] = height.coerceAtLeast(1)
+            it[Keys.LANDSCAPE_ASPECT_W] = width.coerceAtLeast(0)
+            it[Keys.LANDSCAPE_ASPECT_H] = height.coerceAtLeast(0)
         }
     }
 

@@ -82,8 +82,11 @@ fun computeAspectCroppedDimensions(
 ): VideoDimensions {
     val safeSrcW = sourceWidth.coerceAtLeast(16)
     val safeSrcH = sourceHeight.coerceAtLeast(16)
-    val safeRatioW = aspectWidth.coerceAtLeast(1).toDouble()
-    val safeRatioH = aspectHeight.coerceAtLeast(1).toDouble()
+    if (aspectWidth <= 0 || aspectHeight <= 0) {
+        return VideoDimensions(safeSrcW, safeSrcH).alignEven()
+    }
+    val safeRatioW = aspectWidth.toDouble()
+    val safeRatioH = aspectHeight.toDouble()
 
     val srcRatio = safeSrcW.toDouble() / safeSrcH.toDouble()
     val targetRatio = safeRatioW / safeRatioH
