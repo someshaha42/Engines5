@@ -543,19 +543,20 @@ class PostRecordingCropViewModel(
         outWidth: Int,
         outHeight: Int
     ): Int {
-        val original = media.originalBitrateBps?.takeIf { it > 0L } ?: 0L
+        val original = media.originalBitrateBps?.takeIf { it > 0L }
+        if (original != null) {
+            return original.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        }
         val safeW = outWidth.coerceAtLeast(16).toLong()
         val safeH = outHeight.coerceAtLeast(16).toLong()
         val safeFps = media.fps.coerceAtLeast(1).toDouble()
         val isHighEfficiency = media.sourceVideoMime?.contains("hevc", ignoreCase = true) == true ||
             media.sourceVideoMime?.contains("av01", ignoreCase = true) == true ||
             media.sourceVideoMime?.contains("vp9", ignoreCase = true) == true
-        // Allocate higher bits-per-pixel for crisp screen-recorded text and thin UI lines after cropping
         val bpp = if (isHighEfficiency) 0.28 else 0.38
         val fpsScale = Math.pow(safeFps / 30.0, 0.75) * 30.0
         val qualityFloorBps = (safeW.toDouble() * safeH.toDouble() * fpsScale * bpp).toLong()
-        val desiredBps = maxOf(original, qualityFloorBps)
-        return desiredBps.coerceIn(500_000L, 100_000_000L).toInt()
+        return qualityFloorBps.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
     }
 
     private fun computeCenteredCropRect(

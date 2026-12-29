@@ -197,7 +197,6 @@ object VideoCropProcessor {
             val sourceMime = videoInputFormat.getString(MediaFormat.KEY_MIME)
             if (allowLosslessPassthrough &&
                 isFullCrop &&
-                isFullStart &&
                 effectiveSegments.size <= 1 &&
                 mainVolume >= 0.99f &&
                 pipOverlays.isEmpty() &&
@@ -223,6 +222,7 @@ object VideoCropProcessor {
                     compatibleAudioFormat = compatibleAudio,
                     container = targetContainer,
                     outFile = passthroughFile,
+                    trimStartMs = if (isFullStart) 0L else trimStartMs,
                     trimEndMs = if (isFullEnd) Long.MAX_VALUE else trimEndMs,
                     onProgress = onProgress
                 )
@@ -237,7 +237,13 @@ object VideoCropProcessor {
 
             val initialStartUs = segRangesUs.first().first
             val durationUs = accOutUs.coerceAtLeast(1L)
-            val keyFrameIntervalSec = if (highQualityMode) 1 else UNIFORM_KEY_FRAME_INTERVAL_SEC
+            val keyFrameIntervalSec = runCatching {
+                if (videoInputFormat.containsKey(MediaFormat.KEY_I_FRAME_INTERVAL)) {
+                    videoInputFormat.getInteger(MediaFormat.KEY_I_FRAME_INTERVAL).coerceAtLeast(1)
+                } else {
+                    null
+                }
+            }.getOrNull() ?: if (highQualityMode) 1 else UNIFORM_KEY_FRAME_INTERVAL_SEC
 
             val expectedCropW = ((cropRect.widthFraction * media.displayWidth).roundToInt())
                 .coerceIn(1, media.displayWidth)
@@ -255,7 +261,7 @@ object VideoCropProcessor {
                 maxSourceWidth = media.displayWidth,
                 maxSourceHeight = media.displayHeight,
                 frameRate = sourceFps,
-                requestedBitrateBps = targetBitrateBps.coerceAtLeast(MIN_SAFE_ENCODER_BITRATE_BPS),
+                requestedBitrateBps = targetBitrateBps.coerceAtLeast(1),
                 highQualityMode = highQualityMode
             )
             if (encoderCandidates.isEmpty()) {
@@ -478,6 +484,7 @@ object VideoCropProcessor {
                         colorStandard = media.colorStandard,
                         colorRange = media.colorRange,
                         colorTransfer = media.colorTransfer,
+                        sourceFormat = videoInputFormat,
                         callback = encoderCallback,
                         callbackHandler = encoderHandler
                     )
@@ -1213,11 +1220,15 @@ object VideoCropProcessor {
 
         for (container in containerOrder) {
             val candidateMimes = when (container) {
-                VideoContainerFormat.MP4 -> {
-                    if (preferredMime.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)) {
-                        listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)
-                    } else {
-                        listOf(MediaFormat.MIMETYPE_VIDEO_AVC, MediaFormat.MIMETYPE_VIDEO_HEVC)
+                VideoContainerFormat.MP4 -> buildList {
+                    if (!preferredMime.isNullOrBlank()) {
+                        add(preferredMime)
+                    }
+                    if (none { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true) }) {
+                        add(MediaFormat.MIMETYPE_VIDEO_HEVC)
+                    }
+                    if (none { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) }) {
+                        add(MediaFormat.MIMETYPE_VIDEO_AVC)
                     }
                 }
                 VideoContainerFormat.WEBM -> listOf(
@@ -1244,7 +1255,6 @@ object VideoCropProcessor {
                     if (!seenKeys.add("${container.name}|${info.name}|$mime")) continue
                     val caps = runCatching { info.getCapabilitiesForType(mime) }.getOrNull() ?: continue
                     val videoCaps = caps.videoCapabilities ?: continue
-                    val encoderCaps = caps.encoderCapabilities
 
                     val (outW, outH) = fitDimensionsWithoutUpscale(
                         videoCaps = videoCaps,
@@ -1257,21 +1267,7 @@ object VideoCropProcessor {
                     val rawLow = videoCaps.bitrateRange.lower.coerceAtLeast(1)
                     val rawHigh = videoCaps.bitrateRange.upper.coerceAtLeast(rawLow)
                     if (rawHigh < 64_000) continue
-                    val safeLow = rawLow.coerceAtLeast(MIN_SAFE_ENCODER_BITRATE_BPS).coerceAtMost(rawHigh)
-                    val safeBitrate = requestedBitrateBps.coerceIn(safeLow, rawHigh)
-
-                    val bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
-
-                    val preferredComplexity = runCatching {
-                        if (highQualityMode) {
-                            encoderCaps?.complexityRange?.upper
-                        } else {
-                            encoderCaps?.complexityRange?.lower
-                        }
-                    }.getOrNull()
-                    val calibratedOpRate = runCatching {
-                        videoCaps.getSupportedFrameRatesFor(outW, outH).upper.toInt().coerceIn(frameRate.coerceAtLeast(30), 480)
-                    }.getOrElse { (frameRate * 8).coerceIn(120, 480) }
+                    val safeBitrate = requestedBitrateBps.coerceIn(rawLow, rawHigh)
 
                     val entry = container to SelectedVideoEncoder(
                         codecName = info.name,
@@ -1282,9 +1278,9 @@ object VideoCropProcessor {
                         height = outH,
                         frameRate = frameRate,
                         bitrateBps = safeBitrate,
-                        bitrateMode = bitrateMode,
-                        preferredComplexity = preferredComplexity,
-                        preferredOperatingRate = calibratedOpRate,
+                        bitrateMode = null,
+                        preferredComplexity = null,
+                        preferredOperatingRate = null,
                         highQualityMode = highQualityMode
                     )
                     if (info.isHardwareAccelerated && !info.isSoftwareOnly) {
@@ -1331,39 +1327,34 @@ object VideoCropProcessor {
         colorStandard: Int?,
         colorRange: Int?,
         colorTransfer: Int?,
+        sourceFormat: MediaFormat? = null,
         callback: MediaCodec.Callback,
         callbackHandler: Handler
     ) {
         data class Attempt(
-            val bitrateMode: Int?,
             val includeColorMetadata: Boolean,
-            val operatingRate: Int?,
-            val priority: Int?,
-            val includeComplexity: Boolean
+            val includeSourceHints: Boolean
         )
 
         val hasColorMetadata = colorStandard != null || colorRange != null || colorTransfer != null
-        val hasComplexity = spec.preferredComplexity != null
-        val calibratedRate = spec.preferredOperatingRate
+        val srcProfile = sourceFormat?.takeIf { it.containsKey(MediaFormat.KEY_PROFILE) }
+            ?.let { runCatching { it.getInteger(MediaFormat.KEY_PROFILE) }.getOrNull() }
+        val srcLevel = sourceFormat?.takeIf { it.containsKey(MediaFormat.KEY_LEVEL) }
+            ?.let { runCatching { it.getInteger(MediaFormat.KEY_LEVEL) }.getOrNull() }
+        val srcBFrames = sourceFormat?.takeIf { it.containsKey(MediaFormat.KEY_MAX_B_FRAMES) }
+            ?.let { runCatching { it.getInteger(MediaFormat.KEY_MAX_B_FRAMES) }.getOrNull() }
+        val srcHdrStatic = sourceFormat?.takeIf { it.containsKey(MediaFormat.KEY_HDR_STATIC_INFO) }
+            ?.let { runCatching { it.getByteBuffer(MediaFormat.KEY_HDR_STATIC_INFO) }.getOrNull() }
+        val hasSourceHints = srcProfile != null || srcLevel != null || srcBFrames != null || srcHdrStatic != null
+
         val attempts = buildList {
-            if (hasColorMetadata) {
-                if (calibratedRate != null) {
-                    add(Attempt(spec.bitrateMode, true, calibratedRate, 1, hasComplexity))
-                }
-                add(Attempt(spec.bitrateMode, true, null, null, hasComplexity))
-                add(Attempt(spec.bitrateMode, true, null, null, false))
-            }
-            if (calibratedRate != null) {
-                add(Attempt(spec.bitrateMode, false, calibratedRate, 1, hasComplexity))
-            }
-            add(Attempt(spec.bitrateMode, false, null, null, hasComplexity))
-            add(Attempt(spec.bitrateMode, false, null, null, false))
-            if (spec.bitrateMode != null) {
-                add(Attempt(null, false, null, null, false))
-            }
+            if (hasColorMetadata && hasSourceHints) add(Attempt(true, true))
+            if (hasColorMetadata) add(Attempt(true, false))
+            if (hasSourceHints) add(Attempt(false, true))
+            add(Attempt(false, false))
         }.distinct()
 
-        val cacheKey = spec.codecName?.let { "$it|${spec.mimeType}|color=$hasColorMetadata|hq=${spec.highQualityMode}" }
+        val cacheKey = spec.codecName?.let { "$it|${spec.mimeType}|color=$hasColorMetadata|hints=$hasSourceHints" }
         val cachedIdx = cacheKey?.let { verifiedEncoderAttemptCache[it] }
         val orderedIndices = if (cachedIdx != null && cachedIdx in attempts.indices) {
             listOf(cachedIdx) + attempts.indices.filter { it != cachedIdx }
@@ -1382,22 +1373,25 @@ object VideoCropProcessor {
                 setInteger(MediaFormat.KEY_BIT_RATE, spec.bitrateBps)
                 setInteger(MediaFormat.KEY_FRAME_RATE, spec.frameRate.coerceAtLeast(1))
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalSec)
-                if (attempt.operatingRate != null) {
-                    setInteger(MediaFormat.KEY_OPERATING_RATE, attempt.operatingRate)
-                }
-                if (attempt.priority != null) {
-                    setInteger(MediaFormat.KEY_PRIORITY, attempt.priority)
-                }
-                if (attempt.includeComplexity && spec.preferredComplexity != null) {
-                    setInteger(MediaFormat.KEY_COMPLEXITY, spec.preferredComplexity)
+                if (attempt.includeSourceHints) {
+                    if (srcProfile != null && sourceFormat?.getString(MediaFormat.KEY_MIME).equals(spec.mimeType, ignoreCase = true)) {
+                        setInteger(MediaFormat.KEY_PROFILE, srcProfile)
+                        if (srcLevel != null) {
+                            setInteger(MediaFormat.KEY_LEVEL, srcLevel)
+                        }
+                    }
+                    if (srcBFrames != null && srcBFrames >= 0) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, srcBFrames)
+                    }
+                    if (srcHdrStatic != null) {
+                        srcHdrStatic.rewind()
+                        setByteBuffer(MediaFormat.KEY_HDR_STATIC_INFO, srcHdrStatic.duplicate())
+                    }
                 }
                 if (attempt.includeColorMetadata) {
                     colorStandard?.let { setInteger(MediaFormat.KEY_COLOR_STANDARD, it) }
                     colorRange?.let { setInteger(MediaFormat.KEY_COLOR_RANGE, it) }
                     colorTransfer?.let { setInteger(MediaFormat.KEY_COLOR_TRANSFER, it) }
-                }
-                if (attempt.bitrateMode != null) {
-                    setInteger(MediaFormat.KEY_BITRATE_MODE, attempt.bitrateMode)
                 }
             }
 
@@ -1429,13 +1423,17 @@ object VideoCropProcessor {
         compatibleAudioFormat: MediaFormat?,
         container: VideoContainerFormat,
         outFile: File,
+        trimStartMs: Long = 0L,
         trimEndMs: Long,
         onProgress: (Float, String) -> Unit
     ): CropExportState? {
         var muxer: MediaMuxer? = null
         var muxerStarted = false
+        val trimStartUs = trimStartMs.coerceAtLeast(0L) * 1_000L
         val trimEndUs = if (trimEndMs > 0L && trimEndMs < Long.MAX_VALUE) trimEndMs * 1_000L else Long.MAX_VALUE
-        val effectiveDurationUs = (if (trimEndUs < Long.MAX_VALUE) trimEndUs else (media.durationMs * 1_000L)).coerceAtLeast(1L)
+        val effectiveDurationUs = (
+            (if (trimEndUs < Long.MAX_VALUE) trimEndUs else (media.durationMs * 1_000L)) - trimStartUs
+        ).coerceAtLeast(1L)
         return try {
             muxer = MediaMuxer(outFile.absolutePath, container.muxerOutputFormat)
             if (media.rotationDegrees != 0) {
@@ -1455,6 +1453,9 @@ object VideoCropProcessor {
             if (muxerAudioTrack >= 0 && audioTrackIndex >= 0) {
                 videoExtractor.selectTrack(audioTrackIndex)
             }
+            if (trimStartUs > 0L) {
+                videoExtractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
             val maxVideoSize = (if (videoInputFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                 videoInputFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
             } else {
@@ -1467,6 +1468,7 @@ object VideoCropProcessor {
             }).coerceAtLeast(64 * 1024)
             val sampleBuf = ByteBuffer.allocateDirect(maxOf(maxVideoSize, maxAudioSize))
             val info = MediaCodec.BufferInfo()
+            var basePtsUs = -1L
             var lastVideoPts = -1L
             var lastAudioPts = -1L
             var videoDone = false
@@ -1484,7 +1486,11 @@ object VideoCropProcessor {
                         videoDone = true
                         runCatching { videoExtractor.unselectTrack(videoTrackIndex) }
                     } else {
-                        val pts = if (rawPts <= lastVideoPts) lastVideoPts + 1L else rawPts
+                        if (basePtsUs < 0L) {
+                            basePtsUs = rawPts
+                        }
+                        val rebasedPts = (rawPts - basePtsUs).coerceAtLeast(0L)
+                        val pts = if (rebasedPts <= lastVideoPts) lastVideoPts + 1L else rebasedPts
                         lastVideoPts = pts
                         info.set(0, sampleSize, pts, videoExtractor.sampleFlags)
                         sampleBuf.position(0)
@@ -1499,12 +1505,17 @@ object VideoCropProcessor {
                         }
                     }
                 } else if (trackIdx == audioTrackIndex && muxerAudioTrack >= 0) {
-                    val pastEnd = rawPts > trimEndUs || (videoDone && lastVideoPts > 0L && rawPts > lastVideoPts + 100_000L)
+                    if (basePtsUs < 0L) {
+                        if (!videoExtractor.advance()) break
+                        continue
+                    }
+                    val pastEnd = rawPts > trimEndUs || (videoDone && lastVideoPts > 0L && (rawPts - basePtsUs) > lastVideoPts + 100_000L)
                     if (pastEnd) {
                         audioDone = true
                         runCatching { videoExtractor.unselectTrack(audioTrackIndex) }
                     } else {
-                        val pts = if (rawPts <= lastAudioPts) lastAudioPts + 1L else rawPts
+                        val rebasedPts = (rawPts - basePtsUs).coerceAtLeast(0L)
+                        val pts = if (rebasedPts <= lastAudioPts) lastAudioPts + 1L else rebasedPts
                         lastAudioPts = pts
                         info.set(0, sampleSize, pts, videoExtractor.sampleFlags)
                         sampleBuf.position(0)
